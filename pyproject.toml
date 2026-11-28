@@ -10,6 +10,9 @@ dependencies = [
     "google-genai>=2.24.0",
     "httpx>=0.27",
     "python-dotenv>=1.0",
+    "numpy>=2.5.5",
+    "pillow>=13.0.0",
+    "python-multipart>=0.0.34",
 ]
 
 [dependency-groups]
