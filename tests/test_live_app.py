@@ -1,0 +1,168 @@
+import asyncio
+import io
+import json
+
+import pytest
+from fastapi.testclient import TestClient
+from google.genai import errors
+from PIL import Image, ImageFilter
+
+from claimagent import llm
+from claimagent.app import session as session_mod
+from claimagent.app.live import LiveBridge
+from claimagent.app.prompts import TOOL_SCHEDULING, system_instruction, tool_declarations
+from claimagent.app.session import SweepSession
+from claimagent.capture.store import FrameRecord
+from tests.test_capture import _spines
+
+
+def rec(sharp: float, issues=(), ref="frames/000001.jpg") -> FrameRecord:
+    return FrameRecord(t_s=1, captured_at="x", seq=1, frame_ref=ref, width=10, height=10,
+                       sharpness=sharp, glare_fraction=0, brightness=100, issues=list(issues))
+
+
+# ---- session -----------------------------------------------------------------------------
+
+def test_keyframes_attach_to_current_shelf_and_relative_blur_is_caught():
+    s = SweepSession.new("us", "usd")
+    s.log_shelf("a1")
+    for _ in range(6):
+        assert s.on_keyframe(rec(800)) is None
+    note = s.on_keyframe(rec(150))  # above the absolute floor, but a sudden 80% drop
+    assert note and note.kind == "blur" and "A1" in note.message
+    shelf = s.shelves["A1"]
+    assert len(shelf.keyframes) == 7 and shelf.good_keyframes == 6 and shelf.quality_issues == {"blur": 1}
+
+
+def test_coaching_has_a_cooldown(monkeypatch):
+    s = SweepSession.new("US", "USD")
+    clock = [100.0]
+    monkeypatch.setattr(session_mod.time, "monotonic", lambda: clock[0])
+    assert s.on_keyframe(rec(10, ["blur"])) is not None
+    clock[0] += 2
+    assert s.on_keyframe(rec(10, ["blur"])) is None
+    clock[0] += session_mod.COACH_COOLDOWN_S
+    assert s.on_keyframe(rec(10, ["blur"])) is not None
+
+
+def test_exclusion_and_sightings_and_status_never_claims_totals():
+    s = SweepSession.new("US", "USD")
+    s.log_shelf("A2", book_estimate=30)
+    s.record_user_fact("exclusion", "a2", "not mine, borrowed")
+    assert s.shelves["A2"].excluded
+    assert s.note_sighting("book", "Sapiens")["ok"]
+    assert s.note_sighting("book", "sapiens")["duplicate"]
+    assert not s.note_sighting("thing", "x")["ok"]
+    st = s.status()
+    assert st["provisional_sightings"] == {"books": 1, "items": 0}
+    assert "not started" in st["packet_status"]
+    assert "price" not in json.dumps(st["shelves"])
+
+
+def test_recapture_requires_known_shelf_and_end_is_idempotent():
+    s = SweepSession.new("US", "USD")
+    assert not s.request_recapture("B1", "blur")["ok"]
+    s.log_shelf("B1")
+    assert s.request_recapture("B1", "glare")["ok"]
+    first = s.end()["duration_s"]
+    assert s.end()["duration_s"] == first
+
+
+# ---- prompts and tools -------------------------------------------------------------------
+
+def test_every_tool_has_scheduling_and_prompt_carries_locale():
+    names = {f.name for t in tool_declarations() for f in t.function_declarations}
+    assert names == set(TOOL_SCHEDULING)
+    text = system_instruction("US", "USD")
+    assert "US / USD" in text and "Never state totals" in text
+
+
+def test_bridge_routes_every_tool():
+    s = SweepSession.new("US", "USD")
+    b = LiveBridge(ws=None, session=s, on_change=lambda x: {})
+    assert b.run_tool("log_shelf", {"shelf": "a1"})["current_shelf"] == "A1"
+    assert b.run_tool("note_sighting", {"kind": "item", "label": "floor lamp", "category": "lamp"})["ok"]
+    assert b.run_tool("record_user_fact", {"kind": "art_status", "subject": "Ganesha picture", "fact": "print"})["ok"]
+    assert b.run_tool("get_sweep_status", {})["current_shelf"] == "A1"
+    assert b.run_tool("end_sweep", {})["ok"]
+    assert not b.run_tool("nope", {})["ok"]
+
+
+# ---- key / model fallback ----------------------------------------------------------------
+
+def _err(code):
+    return (errors.ClientError if code < 500 else errors.ServerError)(code, {"error": {"code": code, "message": "x"}})
+
+
+def test_fallback_skips_overloaded_model_then_exhausted_key():
+    llm.reset_exhausted()
+    calls = []
+
+    async def call(client, model):
+        key = next(k for k, c in llm._clients.items() if c is client)
+        calls.append((key, model))
+        if key == "k1" and model == "m1":
+            raise _err(503)
+        if key == "k1" and model == "m2":
+            raise _err(429)
+        return f"{key}:{model}"
+
+    res = asyncio.run(llm.with_fallback(["m1", "m2"], call, keys=["k1", "k2"]))
+    assert res.value == "k2:m1" and res.key == "GOOGLE_API_KEY2"
+    assert [a.outcome.split()[0] for a in res.attempts] == ["model_unavailable", "key_exhausted", "ok"]
+    # k1 is now remembered as exhausted
+    res2 = asyncio.run(llm.with_fallback(["m1"], call, keys=["k1", "k2"]))
+    assert res2.attempts[0].outcome.startswith("skipped")
+    llm.reset_exhausted()
+
+
+def test_fallback_raises_on_bad_request():
+    llm.reset_exhausted()
+
+    async def call(client, model):
+        raise _err(400)
+
+    with pytest.raises(errors.ClientError):
+        asyncio.run(llm.with_fallback(["m1"], call, keys=["k1"]))
+
+
+# ---- HTTP API ----------------------------------------------------------------------------
+
+@pytest.fixture
+def client(tmp_path, monkeypatch):
+    from claimagent.app import server
+    monkeypatch.setattr(server, "store", server.KeyframeStore(tmp_path))
+    monkeypatch.setattr(server, "settings", server.Settings(sweeps_dir=tmp_path))
+    server.sessions.clear()
+    return TestClient(server.app)
+
+
+def _jpeg(img):
+    buf = io.BytesIO()
+    img.save(buf, "JPEG", quality=90)
+    return buf.getvalue()
+
+
+def test_sweep_keyframe_frame_ref_and_end(client, tmp_path):
+    sid = client.post("/api/sweeps", json={"device": "test"}).json()["sweep_id"]
+    meta = json.dumps({"t_s": 0.5, "captured_at": "2026-11-28T00:00:00Z"})
+    r = client.post(f"/api/sweeps/{sid}/keyframes", files={"image": ("k.jpg", _jpeg(_spines()), "image/jpeg")}, data={"meta": meta})
+    assert r.status_code == 200, r.text
+    ref = r.json()["frame_ref"]
+    assert client.get(f"/api/sweeps/{sid}/{ref.replace('frames/', 'frames/')}").status_code == 200
+    blurred = _jpeg(_spines().filter(ImageFilter.GaussianBlur(10)))
+    r2 = client.post(f"/api/sweeps/{sid}/keyframes", files={"image": ("k.jpg", blurred, "image/jpeg")}, data={"meta": meta})
+    assert "blur" in r2.json()["issues"] and r2.json()["coaching"]
+    assert client.post(f"/api/sweeps/{sid}/end").json()["ok"]
+    assert client.post(f"/api/sweeps/{sid}/keyframes", files={"image": ("k.jpg", blurred, "image/jpeg")}, data={"meta": meta}).status_code == 409
+    saved = json.loads((tmp_path / sid / "sweep.json").read_text())
+    assert saved["keyframe_count"] == 2 and saved["ended_at"]
+
+
+def test_bad_inputs_are_rejected(client):
+    sid = client.post("/api/sweeps", json={}).json()["sweep_id"]
+    r = client.post(f"/api/sweeps/{sid}/keyframes", files={"image": ("k.jpg", b"not a jpeg", "image/jpeg")},
+                    data={"meta": json.dumps({"t_s": 0, "captured_at": "x"})})
+    assert r.status_code == 422
+    assert client.get(f"/api/sweeps/{sid}/frames/..%2F..%2Fetc").status_code in (400, 404)
+    assert client.get("/api/sweeps/nope").status_code == 404

@@ -1,0 +1,159 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Library Sweep</title>
+<style>
+  :root { --bg:#f6f5f2; --panel:#fff; --ink:#1d1d1b; --muted:#6b6a66; --line:#e3e1dc; --accent:#2457c5; --warn:#b4540a; --ok:#2f7d32; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151514; --panel:#1f1f1d; --ink:#ecebe7; --muted:#9a9893; --line:#33322f; --accent:#7aa2ff; --warn:#f0a35c; --ok:#7bc47f; } }
+  * { box-sizing: border-box; }
+  body { margin:0; background:var(--bg); color:var(--ink); font:15px/1.45 system-ui, sans-serif; }
+  header { display:flex; gap:12px; align-items:center; padding:12px 16px; border-bottom:1px solid var(--line); flex-wrap:wrap; }
+  header h1 { font-size:17px; margin:0 auto 0 0; }
+  button { font:inherit; padding:8px 14px; border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--ink); cursor:pointer; }
+  button.primary { background:var(--accent); border-color:var(--accent); color:#fff; }
+  button:disabled { opacity:.5; cursor:default; }
+  main { display:grid; grid-template-columns: minmax(0,1.1fr) minmax(0,1fr) minmax(0,1fr); gap:12px; padding:12px 16px; }
+  @media (max-width: 900px) { main { grid-template-columns: 1fr; } }
+  section { background:var(--panel); border:1px solid var(--line); border-radius:10px; padding:12px; min-height:120px; }
+  h2 { font-size:13px; text-transform:uppercase; letter-spacing:.04em; color:var(--muted); margin:0 0 8px; }
+  video { width:100%; border-radius:8px; background:#000; aspect-ratio:4/3; object-fit:cover; }
+  #status { color:var(--muted); font-size:13px; }
+  .row { padding:6px 0; border-bottom:1px solid var(--line); }
+  .row:last-child { border-bottom:0; }
+  .muted { color:var(--muted); font-size:13px; }
+  .tag { display:inline-block; font-size:11px; padding:1px 6px; border-radius:99px; border:1px solid var(--line); color:var(--muted); margin-left:6px; }
+  .warn { color:var(--warn); } .ok { color:var(--ok); }
+  #log { max-height:46vh; overflow:auto; }
+  .agent { color:var(--accent); }
+  input { font:inherit; padding:8px; border-radius:8px; border:1px solid var(--line); background:var(--panel); color:var(--ink); width:100%; }
+</style>
+</head>
+<body>
+<header>
+  <h1>Library sweep <span id="status">idle</span></h1>
+  <button id="start" class="primary">Start sweep</button>
+  <button id="finish" disabled>Finish sweep</button>
+</header>
+<main>
+  <section>
+    <h2>Camera</h2>
+    <video id="video" autoplay playsinline muted></video>
+    <p class="muted" id="kf">Keyframes: 0</p>
+    <div id="notices"></div>
+  </section>
+  <section>
+    <h2>Live inventory <span class="tag">provisional</span></h2>
+    <div id="inventory" class="muted">Starts when the sweep starts.</div>
+  </section>
+  <section>
+    <h2>Conversation</h2>
+    <div id="log"></div>
+    <form id="typeform"><input id="typed" placeholder="Type instead of speaking (testing)" autocomplete="off"></form>
+  </section>
+</main>
+<canvas id="canvas" hidden></canvas>
+<script>
+const $ = (id) => document.getElementById(id);
+let ws, sweepId, stream, audioCtx, micNode, playHead = 0, playing = [], t0 = 0, kfCount = 0, timers = [];
+const partial = { user: null, agent: null };
+
+function setStatus(t) { $("status").textContent = t; }
+function esc(s) { return String(s).replace(/[&<>"]/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;"}[c])); }
+
+function b64(buf) { let s = ""; const b = new Uint8Array(buf); for (let i = 0; i < b.length; i += 0x8000) s += String.fromCharCode.apply(null, b.subarray(i, i + 0x8000)); return btoa(s); }
+
+function line(who, text, final) {
+  let el = partial[who];
+  if (!el) { el = document.createElement("div"); el.className = "row" + (who === "agent" ? " agent" : ""); $("log").appendChild(el); partial[who] = el; }
+  el.textContent = (who === "agent" ? "Agent: " : "You: ") + text;
+  if (final) partial[who] = null;
+  $("log").scrollTop = $("log").scrollHeight;
+}
+
+function renderState(st) {
+  const s = st.status;
+  const shelves = st.shelves.map(x => `<div class="row"><b>${esc(x.label)}</b> ${x.excluded ? '<span class="tag">excluded</span>' : ""}
+    <span class="muted">${x.keyframes.length} keyframes, ${x.good_keyframes} good${Object.keys(x.quality_issues).length ? ' · <span class="warn">' + esc(JSON.stringify(x.quality_issues)) + "</span>" : ""}</span></div>`).join("");
+  const sight = st.sightings.map(x => `<div class="row">${x.kind === "book" ? "📕" : "▫️"} ${esc(x.label)} <span class="tag">${esc(x.category)}</span> <span class="muted">${esc(x.shelf)}</span></div>`).join("");
+  const facts = st.facts.map(x => `<div class="row"><span class="tag">${esc(x.kind)}</span> ${esc(x.subject)}: ${esc(x.fact)}</div>`).join("");
+  $("inventory").innerHTML = `<div class="muted">Current shelf: ${esc(s.current_shelf || "-")} · ${s.keyframes_saved} keyframes${st.ended ? ' · <span class="ok">sweep ended</span>' : ""}</div>
+    <h2 style="margin-top:10px">Shelves</h2>${shelves || '<div class="muted">none yet</div>'}
+    <h2 style="margin-top:10px">Seen</h2>${sight || '<div class="muted">none yet</div>'}
+    <h2 style="margin-top:10px">Your facts</h2>${facts || '<div class="muted">none yet</div>'}`;
+}
+
+function playPcm(b64data) {
+  const bin = atob(b64data), n = bin.length / 2, f = new Float32Array(n);
+  for (let i = 0; i < n; i++) { let v = bin.charCodeAt(2*i) | (bin.charCodeAt(2*i+1) << 8); if (v >= 0x8000) v -= 0x10000; f[i] = v / 32768; }
+  const buf = audioCtx.createBuffer(1, n, 24000); buf.copyToChannel(f, 0);
+  const src = audioCtx.createBufferSource(); src.buffer = buf; src.connect(audioCtx.destination);
+  playHead = Math.max(playHead, audioCtx.currentTime + 0.03); src.start(playHead); playHead += buf.duration;
+  playing.push(src); src.onended = () => { playing = playing.filter(p => p !== src); };
+}
+function stopPlayback() { playing.forEach(p => { try { p.stop(); } catch {} }); playing = []; playHead = 0; }
+
+async function startMic() {
+  const mic = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+  const srcNode = audioCtx.createMediaStreamSource(mic);
+  micNode = audioCtx.createScriptProcessor(4096, 1, 1);
+  const ratio = audioCtx.sampleRate / 16000;
+  micNode.onaudioprocess = (e) => {
+    if (!ws || ws.readyState !== 1) return;
+    const input = e.inputBuffer.getChannelData(0), out = new Int16Array(Math.floor(input.length / ratio));
+    for (let i = 0; i < out.length; i++) { const v = Math.max(-1, Math.min(1, input[Math.floor(i * ratio)])); out[i] = v < 0 ? v * 0x8000 : v * 0x7fff; }
+    ws.send(JSON.stringify({ type: "audio", data: b64(out.buffer) }));
+  };
+  srcNode.connect(micNode); micNode.connect(audioCtx.destination);
+}
+
+function grab(width, quality) {
+  const v = $("video"), c = $("canvas");
+  if (!v.videoWidth) return null;
+  c.width = width; c.height = Math.round(v.videoHeight * width / v.videoWidth);
+  c.getContext("2d").drawImage(v, 0, 0, c.width, c.height);
+  return new Promise(r => c.toBlob(r, "image/jpeg", quality));
+}
+
+async function sendLiveFrame() {
+  const blob = await grab(640, 0.6); if (!blob || !ws || ws.readyState !== 1) return;
+  ws.send(JSON.stringify({ type: "frame", data: b64(await blob.arrayBuffer()) }));
+}
+
+async function uploadKeyframe() {
+  const v = $("video"); const blob = await grab(v.videoWidth || 1280, 0.9); if (!blob) return;
+  const fd = new FormData();
+  fd.append("image", blob, "kf.jpg");
+  fd.append("meta", JSON.stringify({ t_s: (performance.now() - t0) / 1000, captured_at: new Date().toISOString(), tracking_state: "browser-no-depth" }));
+  const r = await fetch(`/api/sweeps/${sweepId}/keyframes`, { method: "POST", body: fd });
+  if (r.ok) { kfCount++; $("kf").textContent = `Keyframes: ${kfCount}`; }
+}
+
+$("start").onclick = async () => {
+  $("start").disabled = true; setStatus("starting…");
+  audioCtx = new AudioContext();
+  stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment", width: { ideal: 1920 }, height: { ideal: 1440 } } });
+  $("video").srcObject = stream;
+  const r = await fetch("/api/sweeps", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ device: navigator.userAgent.slice(0, 80) }) });
+  sweepId = (await r.json()).sweep_id; t0 = performance.now();
+  ws = new WebSocket(`${location.protocol === "https:" ? "wss" : "ws"}://${location.host}/ws/sweeps/${sweepId}`);
+  ws.onmessage = (ev) => {
+    const m = JSON.parse(ev.data);
+    if (m.type === "ready") { setStatus(`live · ${m.model}`); startMic(); timers.push(setInterval(sendLiveFrame, 1000), setInterval(uploadKeyframe, 1500)); $("finish").disabled = false; }
+    else if (m.type === "audio") playPcm(m.data);
+    else if (m.type === "interrupted") stopPlayback();
+    else if (m.type === "transcript") line(m.speaker, m.text, m.final);
+    else if (m.type === "state") renderState(m.state);
+    else if (m.type === "notice") { const d = document.createElement("div"); d.className = "row warn"; d.textContent = m.text; $("notices").prepend(d); }
+    else if (m.type === "sweep_ended") setStatus(`sweep ended · ${m.duration_s}s`);
+    else if (m.type === "error") { setStatus("error"); line("agent", "⚠ " + m.message, true); }
+  };
+  ws.onclose = () => { timers.forEach(clearInterval); setStatus("disconnected"); };
+};
+
+$("finish").onclick = () => { ws?.send(JSON.stringify({ type: "end" })); timers.forEach(clearInterval); $("finish").disabled = true; };
+$("typeform").onsubmit = (e) => { e.preventDefault(); const t = $("typed").value.trim(); if (t && ws?.readyState === 1) { ws.send(JSON.stringify({ type: "text", text: t })); line("user", t, true); $("typed").value = ""; } };
+</script>
+</body>
+</html>

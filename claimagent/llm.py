@@ -1,0 +1,103 @@
+"""Gemini clients with key and model fallback.
+
+``with_fallback`` runs one call over the (key, model) grid in order:
+- 429 RESOURCE_EXHAUSTED: this key's quota is spent; mark it exhausted, try the next key.
+- 503 UNAVAILABLE / 504 / 404: this model is overloaded or not available; try the next model.
+- anything else: raise. A bad request should not be retried on every key.
+
+The order and the reasons for every skip are recorded in ``attempts`` so latency and
+fallback behaviour can be reported per stage.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import Any, Awaitable, Callable, TypeVar
+
+from google import genai
+from google.genai import errors, types
+
+from .config import google_api_keys
+
+log = logging.getLogger(__name__)
+T = TypeVar("T")
+
+_clients: dict[str, genai.Client] = {}
+_exhausted_keys: set[str] = set()
+
+
+API_VERSION = "v1beta"  # google-genai 3.x defaults to v1, where the Live models return 404
+
+
+def client_for(key: str) -> genai.Client:
+    if key not in _clients:
+        _clients[key] = genai.Client(api_key=key, http_options=types.HttpOptions(api_version=API_VERSION))
+    return _clients[key]
+
+
+def _key_label(i: int) -> str:
+    return "GOOGLE_API_KEY" if i == 0 else f"GOOGLE_API_KEY{i + 1}"
+
+
+@dataclass
+class Attempt:
+    key: str  # env var name, never the key itself
+    model: str
+    outcome: str
+
+
+@dataclass
+class FallbackResult:
+    value: Any
+    key: str
+    model: str
+    attempts: list[Attempt] = field(default_factory=list)
+
+
+class NoModelAvailable(RuntimeError):
+    def __init__(self, attempts: list[Attempt]):
+        super().__init__("no key/model combination succeeded: " + "; ".join(
+            f"{a.key}/{a.model}: {a.outcome}" for a in attempts))
+        self.attempts = attempts
+
+
+def _classify(exc: Exception) -> str:
+    code = getattr(exc, "code", None)
+    if code == 429:
+        return "key_exhausted"
+    if code in (503, 504, 404):
+        return "model_unavailable"
+    return "fatal"
+
+
+async def with_fallback(models: list[str], call: Callable[[genai.Client, str], Awaitable[T]],
+                        keys: list[str] | None = None) -> FallbackResult:
+    keys = keys if keys is not None else google_api_keys()
+    if not keys:
+        raise NoModelAvailable([Attempt("(none)", "-", "no GOOGLE_API_KEY configured")])
+    attempts: list[Attempt] = []
+    for ki, key in enumerate(keys):
+        label = _key_label(ki)
+        if key in _exhausted_keys:
+            attempts.append(Attempt(label, "-", "skipped: quota exhausted earlier"))
+            continue
+        for model in models:
+            try:
+                value = await call(client_for(key), model)
+                attempts.append(Attempt(label, model, "ok"))
+                return FallbackResult(value, label, model, attempts)
+            except errors.APIError as exc:
+                kind = _classify(exc)
+                attempts.append(Attempt(label, model, f"{kind} ({getattr(exc, 'code', '?')})"))
+                log.warning("Gemini %s/%s failed: %s", label, model, kind)
+                if kind == "fatal":
+                    raise
+                if kind == "key_exhausted":
+                    _exhausted_keys.add(key)
+                    break  # next key
+    raise NoModelAvailable(attempts)
+
+
+def reset_exhausted() -> None:
+    _exhausted_keys.clear()

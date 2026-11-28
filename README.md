@@ -2,14 +2,31 @@
 
 Live voice-and-vision agent that inventories, measures and prices a home library in one camera sweep and produces a traceable `claim_packet.json` plus a readable report.
 
-Status: Phase 1 (ground truth and scoring).
+Status: Phase 2b (live sweep bridge). The iOS capture app is next.
 
 ## Setup
 
 ```bash
 uv sync
-cp .env.example .env   # add GOOGLE_API_KEY and SERPAPI_API_KEY
+cp .env.example .env   # add GOOGLE_API_KEY (optionally GOOGLE_API_KEY2 as a fallback) and SERPAPI_API_KEY
 uv run pytest
+```
+
+## Run a live sweep (browser test client)
+
+```bash
+uv run uvicorn claimagent.app.server:app --host 127.0.0.1 --port 8000
+```
+
+Open http://127.0.0.1:8000, press **Start sweep**, and allow the microphone and camera.
+- The agent talks you through the sweep.
+- Full-resolution keyframes are saved to `data/sweeps/<id>/frames/` and checked for blur, glare and darkness.
+- The live inventory panel fills in as shelves are logged and items are seen.
+
+Check the Gemini Live connection on its own (uses one Live session):
+
+```bash
+uv run python scripts/live_smoke.py
 ```
 
 Score a packet against hand-collected ground truth (see [ground_truth/README.md](ground_truth/README.md)):

@@ -1,0 +1,230 @@
+"""Bridge between one phone/browser WebSocket and one Gemini Live session.
+
+Client -> server messages (JSON):
+    {"type": "audio", "data": <base64 PCM16 mono 16 kHz>}
+    {"type": "frame", "data": <base64 JPEG>}      low-res live view for the voice model (~1 fps)
+    {"type": "text",  "text": "..."}              typed turn (testing)
+    {"type": "end"}                               user pressed "finish sweep"
+
+Server -> client messages (JSON):
+    ready, audio (base64 PCM16 24 kHz), transcript, interrupted, tool, state, notice, error
+
+Full-resolution keyframes (with LiDAR depth) do NOT go through this socket. They are
+uploaded over HTTP to /api/sweeps/{id}/keyframes, saved, quality-checked in code, and any
+coaching note is pushed into the live session via ``LiveBridge.notify``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import base64
+import contextlib
+import json
+import logging
+import time
+from typing import Any, Optional
+
+from fastapi import WebSocket, WebSocketDisconnect
+from google.genai import errors, types
+
+from claimagent.config import google_api_keys, settings
+from claimagent.llm import _exhausted_keys, _key_label, client_for
+
+from .prompts import TOOL_SCHEDULING, live_config
+from .session import SweepSession
+
+log = logging.getLogger(__name__)
+
+MAX_AUDIO_BYTES = 64_000
+MAX_FRAME_BYTES = 400_000
+SESSION_LIMIT_S = 15 * 60
+
+
+class LiveUnavailable(RuntimeError):
+    pass
+
+
+async def open_live(stack: contextlib.AsyncExitStack, config: types.LiveConnectConfig):
+    """Connect to the first (key, model) that accepts a Live session. Returns (session, key_label, model, attempts)."""
+    attempts = []
+    for ki, key in enumerate(google_api_keys()):
+        if key in _exhausted_keys:
+            continue
+        for model in settings.live_models:
+            try:
+                live = await stack.enter_async_context(client_for(key).aio.live.connect(model=model, config=config))
+                attempts.append(f"{_key_label(ki)}/{model}: ok")
+                return live, _key_label(ki), model, attempts
+            except errors.APIError as exc:
+                attempts.append(f"{_key_label(ki)}/{model}: {getattr(exc, 'code', '?')}")
+                if getattr(exc, "code", None) == 429:
+                    _exhausted_keys.add(key)
+                    break
+            except Exception as exc:  # websocket handshake errors carry no APIError code
+                attempts.append(f"{_key_label(ki)}/{model}: {type(exc).__name__}: {str(exc)[:120]}")
+    raise LiveUnavailable("; ".join(attempts) or "no GOOGLE_API_KEY configured")
+
+
+class LiveBridge:
+    def __init__(self, ws: WebSocket, session: SweepSession, on_change):
+        self.ws = ws
+        self.session = session
+        self.on_change = on_change  # persists the session and returns UI state
+        self.live = None
+        self._send_lock = asyncio.Lock()
+        self._pending = {"user": "", "agent": ""}
+        self.model = ""
+
+    # ---- outbound to client -----------------------------------------------------------
+    async def send(self, payload: dict) -> None:
+        async with self._send_lock:
+            with contextlib.suppress(Exception):
+                await self.ws.send_json(payload)
+
+    async def push_state(self) -> None:
+        await self.send({"type": "state", "state": self.on_change(self.session)})
+
+    # ---- inbound from the app (keyframe coaching) -------------------------------------
+    async def notify(self, text: str) -> None:
+        """Inject an APP NOTICE into the live session so the agent speaks about it."""
+        await self.send({"type": "notice", "text": text})
+        if self.live is not None:
+            with contextlib.suppress(Exception):
+                await self.live.send_client_content(
+                    turns=types.Content(role="user", parts=[types.Part(text=f"APP NOTICE: {text}")]),
+                    turn_complete=True)
+
+    # ---- tools --------------------------------------------------------------------------
+    def run_tool(self, name: str, args: dict[str, Any]) -> dict:
+        s = self.session
+        if name == "log_shelf":
+            return s.log_shelf(str(args.get("shelf", "")), str(args.get("description", "")), args.get("book_estimate"))
+        if name == "request_recapture":
+            return s.request_recapture(str(args.get("shelf", "")), str(args.get("reason", "")))
+        if name == "record_user_fact":
+            return s.record_user_fact(str(args.get("kind", "other")), str(args.get("subject", "")), str(args.get("fact", "")))
+        if name == "note_sighting":
+            return s.note_sighting(str(args.get("kind", "")), str(args.get("label", "")), str(args.get("category", "")))
+        if name == "get_sweep_status":
+            return s.status()
+        if name == "end_sweep":
+            return s.end()
+        return {"ok": False, "error": f"unknown tool {name}"}
+
+    async def _handle_tool_calls(self, calls) -> None:
+        responses = []
+        for fc in calls:
+            name, args = str(fc.name or ""), dict(fc.args or {})
+            started = time.monotonic()
+            try:
+                result = self.run_tool(name, args)
+            except Exception as exc:  # a tool bug must not kill the call
+                log.exception("tool %s failed", name)
+                result = {"ok": False, "error": f"{name} failed: {type(exc).__name__}"}
+            await self.send({"type": "tool", "name": name, "args": args, "result": result,
+                             "ms": int((time.monotonic() - started) * 1000)})
+            responses.append(types.FunctionResponse(id=fc.id, name=name, response=result,
+                                                    scheduling=TOOL_SCHEDULING.get(name)))
+        await self.live.send_tool_response(function_responses=responses)
+        await self.push_state()
+        if any(fc.name == "end_sweep" for fc in calls):
+            await self.send({"type": "sweep_ended", "duration_s": self.session.duration_s})
+
+    # ---- transcripts --------------------------------------------------------------------
+    def _finalize(self, who: str) -> Optional[dict]:
+        text = self._pending[who].strip()
+        self._pending[who] = ""
+        if not text:
+            return None
+        turn = {"t_s": self.session.t(), "speaker": who, "text": text}
+        self.session.transcript.append(turn)
+        return turn
+
+    # ---- loops --------------------------------------------------------------------------
+    async def _client_to_gemini(self) -> None:
+        while True:
+            msg = json.loads(await self.ws.receive_text())
+            kind = msg.get("type")
+            if kind == "audio":
+                data = base64.b64decode(msg.get("data", ""))
+                if 0 < len(data) <= MAX_AUDIO_BYTES and len(data) % 2 == 0:
+                    await self.live.send_realtime_input(audio=types.Blob(data=data, mime_type="audio/pcm;rate=16000"))
+            elif kind == "frame":
+                data = base64.b64decode(msg.get("data", ""))
+                if 0 < len(data) <= MAX_FRAME_BYTES and data.startswith(b"\xff\xd8\xff"):
+                    await self.live.send_realtime_input(video=types.Blob(data=data, mime_type="image/jpeg"))
+            elif kind == "text":
+                text = str(msg.get("text", ""))[:2000]
+                if text.strip():
+                    self.session.transcript.append({"t_s": self.session.t(), "speaker": "user", "text": text})
+                    await self.live.send_client_content(
+                        turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
+            elif kind == "end":
+                self.session.end()
+                await self.push_state()
+                await self.notify("The user pressed Finish. Confirm the sweep has ended and that the packet is now being built.")
+
+    async def _gemini_to_client(self) -> None:
+        while True:
+            async for resp in self.live.receive():
+                if resp.tool_call and resp.tool_call.function_calls:
+                    await self._handle_tool_calls(resp.tool_call.function_calls)
+                content = resp.server_content
+                if not content:
+                    continue
+                if content.interrupted:
+                    await self.send({"type": "interrupted"})
+                    turn = self._finalize("agent")
+                    if turn:
+                        await self.send({"type": "transcript", **turn, "final": True})
+                for who, chunk in (("user", content.input_transcription), ("agent", content.output_transcription)):
+                    if chunk and chunk.text:
+                        if who == "agent" and self._pending["user"]:
+                            turn = self._finalize("user")
+                            if turn:
+                                await self.send({"type": "transcript", **turn, "final": True})
+                        self._pending[who] += chunk.text
+                        await self.send({"type": "transcript", "speaker": who, "text": self._pending[who], "final": False})
+                if content.model_turn and not content.interrupted:
+                    for part in content.model_turn.parts or []:
+                        blob = part.inline_data
+                        if blob and isinstance(blob.data, bytes) and (blob.mime_type or "").startswith("audio/pcm"):
+                            await self.send({"type": "audio", "data": base64.b64encode(blob.data).decode(),
+                                             "mime_type": blob.mime_type})
+                if content.turn_complete:
+                    for who in ("user", "agent"):
+                        turn = self._finalize(who)
+                        if turn:
+                            await self.send({"type": "transcript", **turn, "final": True})
+                    await self.push_state()
+
+    async def run(self) -> None:
+        cfg = live_config(self.session.country, self.session.currency, settings.voice)
+        async with contextlib.AsyncExitStack() as stack:
+            try:
+                self.live, key_label, self.model, attempts = await open_live(stack, cfg)
+            except LiveUnavailable as exc:
+                await self.send({"type": "error", "message": f"Could not open a live session: {exc}"})
+                return
+            await self.send({"type": "ready", "model": self.model, "key": key_label, "attempts": attempts})
+            await self.push_state()
+            await self.live.send_client_content(
+                turns=types.Content(role="user", parts=[types.Part(
+                    text="APP NOTICE: The user has opened the app with the camera on. Start the opening now.")]),
+                turn_complete=True)
+            tasks = [asyncio.create_task(self._client_to_gemini()), asyncio.create_task(self._gemini_to_client())]
+            try:
+                done, _ = await asyncio.wait(tasks, timeout=SESSION_LIMIT_S, return_when=asyncio.FIRST_COMPLETED)
+                for t in done:
+                    exc = t.exception()
+                    if exc and not isinstance(exc, WebSocketDisconnect):
+                        log.error("live loop ended: %r", exc)
+                        await self.send({"type": "error", "message": f"Live connection ended: {type(exc).__name__}"})
+            finally:
+                for t in tasks:
+                    t.cancel()
+                await asyncio.gather(*tasks, return_exceptions=True)
+                for who in ("user", "agent"):
+                    self._finalize(who)
+                self.live = None
+                self.on_change(self.session)
