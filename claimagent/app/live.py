@@ -35,6 +35,8 @@ from .session import SweepSession
 
 log = logging.getLogger(__name__)
 
+USER_QUIET_S = 2.5        # wait this long after the user's last words before a notice
+NOTICE_MAX_AGE_S = 8.0    # a notice older than this describes frames that are gone; drop it
 MAX_AUDIO_BYTES = 64_000
 MAX_FRAME_BYTES = 400_000
 SESSION_LIMIT_S = 15 * 60
@@ -74,6 +76,12 @@ class LiveBridge:
         self._send_lock = asyncio.Lock()
         self._pending = {"user": "", "agent": ""}
         self.model = ""
+        # Notice gating: in sweep 20261128-222015 coaching notices were injected mid-turn
+        # and the user's questions went unanswered. Notices now wait until the agent has
+        # finished speaking and the user has been quiet for a moment; stale ones are dropped.
+        self._agent_speaking = False
+        self._last_user_speech = 0.0
+        self._deferred: Optional[tuple[str, float]] = None
 
     # ---- outbound to client -----------------------------------------------------------
     async def send(self, payload: dict) -> None:
@@ -85,14 +93,32 @@ class LiveBridge:
         await self.send({"type": "state", "state": self.on_change(self.session)})
 
     # ---- inbound from the app (keyframe coaching) -------------------------------------
-    async def notify(self, text: str) -> None:
-        """Inject an APP NOTICE into the live session so the agent speaks about it."""
+    def _conversation_busy(self) -> bool:
+        return self._agent_speaking or time.monotonic() - self._last_user_speech < USER_QUIET_S
+
+    async def notify(self, text: str, urgent: bool = False) -> None:
+        """Queue an APP NOTICE for the agent. Delivered when the conversation is idle;
+        only the latest notice is kept, and it is dropped if it goes stale."""
         await self.send({"type": "notice", "text": text})
-        if self.live is not None:
-            with contextlib.suppress(Exception):
-                await self.live.send_client_content(
-                    turns=types.Content(role="user", parts=[types.Part(text=f"APP NOTICE: {text}")]),
-                    turn_complete=True)
+        if urgent or not self._conversation_busy():
+            await self._deliver(text)
+        else:
+            self._deferred = (text, time.monotonic())
+
+    async def _deliver(self, text: str) -> None:
+        if self.live is None:
+            return
+        with contextlib.suppress(Exception):
+            await self.live.send_client_content(
+                turns=types.Content(role="user", parts=[types.Part(text=f"APP NOTICE: {text}")]),
+                turn_complete=True)
+
+    async def _flush_deferred(self) -> None:
+        if self._deferred and not self._conversation_busy():
+            text, queued = self._deferred
+            self._deferred = None
+            if time.monotonic() - queued <= NOTICE_MAX_AGE_S:
+                await self._deliver(text)
 
     # ---- tools --------------------------------------------------------------------------
     def run_tool(self, name: str, args: dict[str, Any]) -> dict:
@@ -108,7 +134,7 @@ class LiveBridge:
         if name == "get_sweep_status":
             return s.status()
         if name == "end_sweep":
-            return s.end()
+            return s.end(force=bool(args.get("force", False)))
         return {"ok": False, "error": f"unknown tool {name}"}
 
     async def _handle_tool_calls(self, calls) -> None:
@@ -127,7 +153,7 @@ class LiveBridge:
                                                     scheduling=TOOL_SCHEDULING.get(name)))
         await self.live.send_tool_response(function_responses=responses)
         await self.push_state()
-        if any(fc.name == "end_sweep" for fc in calls):
+        if any(fc.name == "end_sweep" for fc in calls) and self.session.ended_at:
             await self.send({"type": "sweep_ended", "duration_s": self.session.duration_s})
 
     # ---- transcripts --------------------------------------------------------------------
@@ -160,9 +186,14 @@ class LiveBridge:
                     await self.live.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
             elif kind == "end":
-                self.session.end()
+                result = self.session.end(force=True)
                 await self.push_state()
-                await self.notify("The user pressed Finish. Confirm the sweep has ended and that the packet is now being built.")
+                await self.send({"type": "sweep_ended", "duration_s": self.session.duration_s})
+                gaps = result.get("gaps_at_end") or []
+                await self.notify("The user pressed Finish, so the sweep has ended. Say in one sentence that the "
+                                  "packet is now being built from the saved frames."
+                                  + (f" Mention briefly that these were not captured: {'; '.join(gaps)}." if gaps else ""),
+                                  urgent=True)
 
     async def _gemini_to_client(self) -> None:
         while True:
@@ -173,12 +204,15 @@ class LiveBridge:
                 if not content:
                     continue
                 if content.interrupted:
+                    self._agent_speaking = False
                     await self.send({"type": "interrupted"})
                     turn = self._finalize("agent")
                     if turn:
                         await self.send({"type": "transcript", **turn, "final": True})
                 for who, chunk in (("user", content.input_transcription), ("agent", content.output_transcription)):
                     if chunk and chunk.text:
+                        if who == "user":
+                            self._last_user_speech = time.monotonic()
                         if who == "agent" and self._pending["user"]:
                             turn = self._finalize("user")
                             if turn:
@@ -189,14 +223,17 @@ class LiveBridge:
                     for part in content.model_turn.parts or []:
                         blob = part.inline_data
                         if blob and isinstance(blob.data, bytes) and (blob.mime_type or "").startswith("audio/pcm"):
+                            self._agent_speaking = True
                             await self.send({"type": "audio", "data": base64.b64encode(blob.data).decode(),
                                              "mime_type": blob.mime_type})
                 if content.turn_complete:
+                    self._agent_speaking = False
                     for who in ("user", "agent"):
                         turn = self._finalize(who)
                         if turn:
                             await self.send({"type": "transcript", **turn, "final": True})
                     await self.push_state()
+                    await self._flush_deferred()
 
     async def run(self) -> None:
         cfg = live_config(self.session.country, self.session.currency, settings.voice)

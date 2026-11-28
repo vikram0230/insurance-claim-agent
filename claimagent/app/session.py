@@ -30,7 +30,15 @@ FactKind = Literal["ownership", "edition", "art_status", "condition", "exclusion
 
 RELATIVE_BLUR = 0.35       # a frame below 35% of the recent median sharpness is motion blur
 MIN_HISTORY = 5            # frames needed before the relative check applies
-COACH_COOLDOWN_S = 8.0     # don't nag: one prompt per issue kind per 8 s
+# Sweep 20261128-222015: coaching on every single bad frame with an 8 s cooldown produced
+# ~14 "slow down" prompts for 22 blurred frames out of 186, drowning out the user's
+# questions. A prompt now needs a run of bad frames, and the cooldown is longer.
+COACH_RUN = 2              # consecutive keyframes with the same issue before coaching
+COACH_COOLDOWN_S = 20.0    # at most one prompt per issue kind per 20 s
+ROOM = "ROOM"              # pseudo-shelf for the wall-and-floor pan
+MIN_ROOM_KEYFRAMES = 6     # ~9 s of room pan at one keyframe per 1.5 s
+_QUESTION_START = ("is ", "are ", "was ", "do ", "does ", "did ", "can ", "could ", "would ",
+                   "should ", "what ", "which ", "who ", "how ", "where ", "when ", "why ")
 
 
 def _now_iso() -> str:
@@ -100,6 +108,7 @@ class SweepSession:
     revision: int = 0
     _recent_sharpness: deque = field(default_factory=lambda: deque(maxlen=12), repr=False)
     _last_coached: dict[str, float] = field(default_factory=dict, repr=False)
+    _issue_run: dict[str, int] = field(default_factory=dict, repr=False)
 
     @classmethod
     def new(cls, country: str, currency: str, device: str = "") -> "SweepSession":
@@ -133,18 +142,20 @@ class SweepSession:
                     shelf.quality_issues[i] = shelf.quality_issues.get(i, 0) + 1
             else:
                 shelf.good_keyframes += 1
+        for kind in ("blur", "glare", "dark"):
+            self._issue_run[kind] = self._issue_run.get(kind, 0) + 1 if kind in issues else 0
         self._touch()
-        return self._coach(issues, rec.frame_ref)
+        return self._coach(rec.frame_ref)
 
-    def _coach(self, issues: list[str], frame_ref: str) -> Optional[CoachingNote]:
+    def _coach(self, frame_ref: str) -> Optional[CoachingNote]:
         messages = {
-            "blur": "The last frame is blurred. Ask the user to slow down and hold the phone steady on this shelf.",
-            "glare": "The last frame has glare washing out the spines. Ask the user to tilt the phone or step to one side.",
-            "dark": "The last frame is too dark to read spines. Ask the user to turn on a light or move closer.",
+            "blur": "The last few frames are blurred. Ask the user to slow down and hold the phone steady.",
+            "glare": "The last few frames have glare washing out the spines. Ask the user to tilt the phone or step to one side.",
+            "dark": "The last few frames are too dark to read spines. Ask the user to turn on a light or move closer.",
         }
         now = time.monotonic()
         for kind in ("blur", "glare", "dark"):
-            if kind in issues and now - self._last_coached.get(kind, -1e9) >= COACH_COOLDOWN_S:
+            if self._issue_run.get(kind, 0) >= COACH_RUN and now - self._last_coached.get(kind, -1e9) >= COACH_COOLDOWN_S:
                 self._last_coached[kind] = now
                 where = f" (shelf {self.current_shelf})" if self.current_shelf else ""
                 return CoachingNote(kind, messages[kind] + where, frame_ref)
@@ -178,6 +189,12 @@ class SweepSession:
 
     def record_user_fact(self, kind: str, subject: str, fact: str) -> dict:
         kind = kind if kind in {"ownership", "edition", "art_status", "condition", "exclusion", "other"} else "other"
+        f = fact.strip()
+        # Sweep 20261128-222015 recorded the agent's own question ("Is that an original or a
+        # print?") as an art_status fact before the user had answered. A question is not a fact.
+        if not f or f.endswith("?") or f.lower().startswith(_QUESTION_START):
+            return {"ok": False, "error": "That is a question, not the user's answer. Ask the user, wait for "
+                                          "their reply, then record their answer in their words."}
         self.facts.append(UserFact(self.t(), kind, subject[:200], fact[:500]))  # type: ignore[arg-type]
         if kind == "exclusion":
             label = subject.strip().upper()[:16]
@@ -208,17 +225,23 @@ class SweepSession:
         """Everything the agent may say about progress. Computed, never remembered."""
         shelves = []
         for s in self.shelves.values():
+            if s.label == ROOM:
+                continue
             shelves.append({
                 "shelf": s.label, "keyframes": len(s.keyframes), "good_keyframes": s.good_keyframes,
                 "quality_issues": s.quality_issues, "excluded": s.excluded,
                 "needs_recapture": s.good_keyframes == 0 and not s.excluded,
             })
+        room = self.shelves.get(ROOM)
+        room_frames = room.good_keyframes if room else 0
         return {
             "sweep_id": self.id,
             "elapsed_s": self.t(),
+            "ended": self.ended_at is not None,
             "current_shelf": self.current_shelf,
             "keyframes_saved": self.keyframe_count,
             "shelves": shelves,
+            "room_pan": {"good_keyframes": room_frames, "done": room_frames >= MIN_ROOM_KEYFRAMES},
             "provisional_sightings": {"books": sum(s.kind == "book" for s in self.sightings),
                                       "items": sum(s.kind == "item" for s in self.sightings)},
             "user_facts": len(self.facts),
@@ -227,17 +250,36 @@ class SweepSession:
                     "stages after the sweep; do not state totals or prices.",
         }
 
-    def end(self) -> dict:
+    def coverage_gaps(self) -> list[str]:
+        gaps = [f"shelf {s.label} has no sharp keyframe" for s in self.shelves.values()
+                if s.label != ROOM and not s.excluded and s.good_keyframes == 0]
+        if not any(s.label != ROOM for s in self.shelves.values()):
+            gaps.append("no shelf has been logged")
+        room = self.shelves.get(ROOM)
+        if not room or room.good_keyframes < MIN_ROOM_KEYFRAMES:
+            gaps.append("the walls and floor have not been panned (log_shelf with shelf='ROOM')")
+        return gaps
+
+    def end(self, force: bool = False) -> dict:
+        """End the sweep. Refuses (unless forced) while coverage has gaps, so the agent can
+        ask for the missing capture while the user is still in the room."""
         if self.ended_at is None:
+            gaps = self.coverage_gaps()
+            if gaps and not force:
+                return {"ok": False, "ended": False, "gaps": gaps,
+                        "hint": "Ask the user to capture what is missing. If they insist they are done, "
+                                "call end_sweep with force=true."}
             self.ended_at = _now_iso()
             self.duration_s = self.t()
             self._touch()
-        return {"ok": True, "duration_s": self.duration_s, "keyframes_saved": self.keyframe_count}
+            return {"ok": True, "ended": True, "duration_s": self.duration_s,
+                    "keyframes_saved": self.keyframe_count, "gaps_at_end": gaps}
+        return {"ok": True, "ended": True, "duration_s": self.duration_s, "keyframes_saved": self.keyframe_count}
 
     # ---- persistence ----------------------------------------------------------------------
     def to_dict(self) -> dict:
         d = asdict(self)
-        for k in ("started_monotonic", "_recent_sharpness", "_last_coached"):
+        for k in ("started_monotonic", "_recent_sharpness", "_last_coached", "_issue_run"):
             d.pop(k, None)
         return d
 

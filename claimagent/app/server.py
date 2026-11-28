@@ -132,7 +132,7 @@ def get_frame(sweep_id: str, name: str) -> FileResponse:
 @app.post("/api/sweeps/{sweep_id}/end")
 async def end_sweep(sweep_id: str) -> dict:
     s = get_session(sweep_id)
-    result = s.end()
+    result = s.end(force=True)
     ui_state(s)
     return result
 

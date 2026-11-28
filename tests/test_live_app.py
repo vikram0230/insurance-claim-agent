@@ -28,21 +28,54 @@ def test_keyframes_attach_to_current_shelf_and_relative_blur_is_caught():
     s.log_shelf("a1")
     for _ in range(6):
         assert s.on_keyframe(rec(800)) is None
-    note = s.on_keyframe(rec(150))  # above the absolute floor, but a sudden 80% drop
+    assert s.on_keyframe(rec(150)) is None  # one blurred frame between sharp ones: no prompt
+    note = s.on_keyframe(rec(150))          # a second in a row: above the absolute floor, but an 80% drop
     assert note and note.kind == "blur" and "A1" in note.message
     shelf = s.shelves["A1"]
-    assert len(shelf.keyframes) == 7 and shelf.good_keyframes == 6 and shelf.quality_issues == {"blur": 1}
+    assert len(shelf.keyframes) == 8 and shelf.good_keyframes == 6 and shelf.quality_issues == {"blur": 2}
+
+
+def test_single_bad_frame_does_not_coach_and_run_resets():
+    s = SweepSession.new("US", "USD")
+    assert s.on_keyframe(rec(10, ["blur"])) is None
+    assert s.on_keyframe(rec(500)) is None        # sharp frame resets the run
+    assert s.on_keyframe(rec(10, ["blur"])) is None
 
 
 def test_coaching_has_a_cooldown(monkeypatch):
     s = SweepSession.new("US", "USD")
     clock = [100.0]
     monkeypatch.setattr(session_mod.time, "monotonic", lambda: clock[0])
+    s.on_keyframe(rec(10, ["blur"]))
     assert s.on_keyframe(rec(10, ["blur"])) is not None
     clock[0] += 2
     assert s.on_keyframe(rec(10, ["blur"])) is None
     clock[0] += session_mod.COACH_COOLDOWN_S
     assert s.on_keyframe(rec(10, ["blur"])) is not None
+
+
+def test_questions_are_not_recorded_as_facts():
+    s = SweepSession.new("US", "USD")
+    assert not s.record_user_fact("art_status", "A2", "Is that an original or a print?")["ok"]
+    assert not s.record_user_fact("art_status", "A2", "is it signed")["ok"]
+    assert s.record_user_fact("art_status", "A2", "print")["ok"]
+    assert [f.fact for f in s.facts] == ["print"]
+
+
+def test_end_refuses_with_gaps_until_forced_or_covered():
+    s = SweepSession.new("US", "USD")
+    r = s.end()
+    assert not r["ended"] and any("panned" in g for g in r["gaps"]) and s.ended_at is None
+    s.log_shelf("A1")
+    s.on_keyframe(rec(500))
+    s.log_shelf("ROOM")
+    for _ in range(session_mod.MIN_ROOM_KEYFRAMES):
+        s.on_keyframe(rec(500))
+    assert s.status()["room_pan"]["done"]
+    assert s.end()["ended"]
+    s2 = SweepSession.new("US", "USD")
+    forced = s2.end(force=True)
+    assert forced["ended"] and forced["gaps_at_end"]
 
 
 def test_exclusion_and_sightings_and_status_never_claims_totals():
@@ -64,8 +97,8 @@ def test_recapture_requires_known_shelf_and_end_is_idempotent():
     assert not s.request_recapture("B1", "blur")["ok"]
     s.log_shelf("B1")
     assert s.request_recapture("B1", "glare")["ok"]
-    first = s.end()["duration_s"]
-    assert s.end()["duration_s"] == first
+    first = s.end(force=True)["duration_s"]
+    assert first is not None and s.end()["duration_s"] == first
 
 
 # ---- prompts and tools -------------------------------------------------------------------
@@ -84,8 +117,46 @@ def test_bridge_routes_every_tool():
     assert b.run_tool("note_sighting", {"kind": "item", "label": "floor lamp", "category": "lamp"})["ok"]
     assert b.run_tool("record_user_fact", {"kind": "art_status", "subject": "Ganesha picture", "fact": "print"})["ok"]
     assert b.run_tool("get_sweep_status", {})["current_shelf"] == "A1"
-    assert b.run_tool("end_sweep", {})["ok"]
+    assert not b.run_tool("end_sweep", {})["ended"]          # no sharp frames, no room pan
+    assert b.run_tool("end_sweep", {"force": True})["ended"]
     assert not b.run_tool("nope", {})["ok"]
+
+
+class _FakeLive:
+    def __init__(self):
+        self.sent = []
+
+    async def send_client_content(self, turns, turn_complete):
+        self.sent.append(turns.parts[0].text)
+
+
+class _FakeWS:
+    def __init__(self):
+        self.msgs = []
+
+    async def send_json(self, m):
+        self.msgs.append(m)
+
+
+def test_notices_wait_while_conversation_is_busy(monkeypatch):
+    from claimagent.app import live as live_mod
+    clock = [1000.0]
+    monkeypatch.setattr(live_mod.time, "monotonic", lambda: clock[0])
+    b = LiveBridge(ws=_FakeWS(), session=SweepSession.new("US", "USD"), on_change=lambda x: {})
+    b.live = _FakeLive()
+    b._agent_speaking = True
+    asyncio.run(b.notify("slow down"))
+    assert b.live.sent == []                                  # held while the agent talks
+    b._agent_speaking = False
+    asyncio.run(b._flush_deferred())
+    assert b.live.sent == ["APP NOTICE: slow down"]           # delivered when idle
+    b._last_user_speech = clock[0]
+    asyncio.run(b.notify("glare"))
+    clock[0] += live_mod.NOTICE_MAX_AGE_S + 1
+    asyncio.run(b._flush_deferred())
+    assert b.live.sent == ["APP NOTICE: slow down"]           # stale notice dropped
+    asyncio.run(b.notify("finished", urgent=True))
+    assert b.live.sent[-1] == "APP NOTICE: finished"
 
 
 # ---- key / model fallback ----------------------------------------------------------------
@@ -152,11 +223,13 @@ def test_sweep_keyframe_frame_ref_and_end(client, tmp_path):
     assert client.get(f"/api/sweeps/{sid}/{ref.replace('frames/', 'frames/')}").status_code == 200
     blurred = _jpeg(_spines().filter(ImageFilter.GaussianBlur(10)))
     r2 = client.post(f"/api/sweeps/{sid}/keyframes", files={"image": ("k.jpg", blurred, "image/jpeg")}, data={"meta": meta})
-    assert "blur" in r2.json()["issues"] and r2.json()["coaching"]
-    assert client.post(f"/api/sweeps/{sid}/end").json()["ok"]
+    assert "blur" in r2.json()["issues"] and r2.json()["coaching"] is None   # one bad frame: no prompt
+    r3 = client.post(f"/api/sweeps/{sid}/keyframes", files={"image": ("k.jpg", blurred, "image/jpeg")}, data={"meta": meta})
+    assert r3.json()["coaching"]                                              # two in a row: prompt
+    assert client.post(f"/api/sweeps/{sid}/end").json()["ended"]
     assert client.post(f"/api/sweeps/{sid}/keyframes", files={"image": ("k.jpg", blurred, "image/jpeg")}, data={"meta": meta}).status_code == 409
     saved = json.loads((tmp_path / sid / "sweep.json").read_text())
-    assert saved["keyframe_count"] == 2 and saved["ended_at"]
+    assert saved["keyframe_count"] == 3 and saved["ended_at"]
 
 
 def test_bad_inputs_are_rejected(client):
