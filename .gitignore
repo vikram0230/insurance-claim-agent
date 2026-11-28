@@ -1,0 +1,17 @@
+.env
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.DS_Store
+# Upstream reference app, kept locally for comparison only (not part of this submission)
+reference/
+# Sweep captures are large; the demo sweep is added explicitly when submitting
+data/sweeps/*
+!data/sweeps/.gitkeep
+docs/*
+# Local tooling and editor settings
+.claude/
+.vscode/
+# Third-party footage used only for local development; never committed
+data/dev_footage/
