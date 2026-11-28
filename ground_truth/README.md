@@ -42,7 +42,7 @@ Pick 15 identified books (spread of new, older, paperback, hardback). For each, 
 
 Copy `room.example.json` to `room.json` and fill it in:
 - `floor_area_m2`: for a non-rectangular room, split it into rectangles and add them up; describe how in `shape_notes`.
-- `wall_area_m2`: perimeter × ceiling height, **minus doors and windows**.
+- `wall_area_m2`: **gross** wall area = perimeter × ceiling height. Doors and windows are not subtracted, because the brief asks for "total wall area" and gross is what a tape measures directly. Record `doors` and `windows` counts. The packet reports the same gross figure, so the two are compared like for like.
 - `shelved_wall_area_m2`: width × height of each shelving unit's face, added up.
 
 ## Scoring definitions (where the brief is ambiguous)

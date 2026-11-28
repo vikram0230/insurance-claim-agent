@@ -7,9 +7,10 @@
 | Titles and authors checked against the physical books | Policyholder | 2026-11-28 | Done (draft markers removed from `books.csv`) |
 | Approximate spine size classes (see below) | Policyholder | 2026-11-28 | Recorded; **not** per-book tape measurements |
 | 20 spines measured with a tape, one by one | Policyholder | | To do (only 8 books exist so far) |
-| 15 prices looked up by hand | Policyholder | | To do |
+| 15 prices looked up by hand | Claude, at the policyholder's request | 2026-11-28 | 4 of 15 (see price log); verify |
 | Room size | Policyholder | 2026-11-28 | 10 ft × 10 ft (3.048 m × 3.048 m, 9.29 m² floor); 2 windows. Given as round numbers, not yet taped to the inch |
-| Ceiling height, door count, door and window sizes | Policyholder | | To do; needed for wall area |
+| Ceiling height and door count | Policyholder | 2026-11-28 | 9 ft (2.743 m), 1 door. Gross wall area 33.45 m² (360 ft²) |
+| Door and window sizes | Policyholder | | Optional (wall area is gross) |
 
 `items.csv` rows are still the photo draft and haven't been checked against the real objects.
 
@@ -20,13 +21,35 @@
 | Big books | 1–1.5 in (2.5–3.8 cm) | 9 in (22.9 cm) |
 | Small books | about 0.5 in (1.3 cm) | 8 in (20.3 cm) |
 
-These are size classes, not per-book measurements. They are kept out of the `spine_height_cm` and `spine_thickness_cm` columns on purpose:
-- the scoring compares each spine with its own tape measurement;
-- a range such as "1–1.5 in" can't score a 15% bar fairly;
-- which book is in which class hasn't been recorded.
+At the policyholder's request, these classes are now written into `books.csv`:
+- Big books get 22.9 cm × 3.2 cm (thickness is the midpoint of 1–1.5 in).
+- Small books get 20.3 cm × 1.3 cm.
+- Claude assigned each book to a class from the shelf close-up: big = Hooked, Sapiens, Thinking Fast and Slow, When to Jump, Ultralearning; small = Ikigai, The 22 Immutable Laws of Marketing, the Tamil book.
 
-Fill those columns per book, with a tape, for the 20-spine sample. Until then the classes serve as a sanity check (no spine should come out at, say, 40 cm).
+**Caveat:** these are class estimates, not per-book tape measurements (each row's `notes` says so). A thickness range of 1–1.5 in is already ±20% around its midpoint, wider than the 15% bar. Spine scores against these values show whether the system is in the right size range, not whether it meets the bar. Replace them with tape measurements before reporting final results.
 Remove the marker once you've checked a row. No dimension or price was estimated from a photo: those columns stay blank until measured or looked up.
+
+## Price lookup log (2026-11-28, Google Shopping via SerpAPI, US/USD)
+
+Claude ran 13 searches (8 first tries, 5 retries) and picked offers by judgement. The policyholder should check these.
+
+| Book | New (replacement) | Used | Outcome |
+|---|---|---|---|
+| Sapiens | $21.99 Barnes & Noble | $12.95 mercari (pre-owned) | Priced |
+| Ikigai | $16.99 Barnes & Noble | $5.87 AbeBooks.co.uk (pre-owned) | Priced |
+| The 22 Immutable Laws of Marketing | $19.73 eBay (new) | $4.79 AbeBooks.co.uk (pre-owned) | Priced; a signed copy at $14.95 was ignored |
+| Ultralearning | $25.12 Blackwell's | none found | New only; format not stated |
+| Hooked | none | none | Only ebooks, audiobooks, summaries, a 2-book set and bulk packs; the retry returned unrelated murder mysteries |
+| Thinking, Fast and Slow | none | none | Both searches returned unrelated books |
+| When to Jump | none | none | Returned the **same** unrelated list as the Hooked retry |
+| இந்தியாவில் சாதிகள் (Tamil) | none | none | Only English editions of *Castes in India* found; different edition, so not used |
+
+Only 4 of the 15 required prices exist. The 8-book shelf can't supply 15, and 4 books here have no usable Google Shopping offer at all.
+
+**Lessons for the pricing stage (Phase 5):**
+- Google Shopping alone is unreliable for books. Many results are other formats (ebook, audiobook, summary, bulk, foreign edition, signed copy), and some queries return completely unrelated items, even identical lists for different queries.
+- The pricing code must: resolve an ISBN first; match title and author on every offer; reject non-physical formats, bulk packs and signed copies; and fall back to other SerpAPI engines (eBay for used, Amazon or Google Books for new).
+- When nothing passes those checks, leave the price blank and send the book to the review queue.
 
 ## Assumptions made while drafting
 
