@@ -1,0 +1,11 @@
+{
+  "length_m": 3.048,
+  "width_m": 3.048,
+  "height_m": null,
+  "floor_area_m2": 9.29,
+  "wall_area_m2": null,
+  "shelved_wall_area_m2": null,
+  "windows": 2,
+  "doors": null,
+  "shape_notes": "User-reported 10 ft x 10 ft (rectangular). Not yet tape-measured to the inch. Ceiling height, door count and door/window sizes still needed for wall area."
+}

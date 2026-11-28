@@ -2,7 +2,7 @@
 
 Live voice-and-vision agent that inventories, measures and prices a home library in one camera sweep and produces a traceable `claim_packet.json` plus a readable report.
 
-Status: Phase 0 (scaffold).
+Status: Phase 1 (ground truth and scoring).
 
 ## Setup
 
@@ -10,6 +10,12 @@ Status: Phase 0 (scaffold).
 uv sync
 cp .env.example .env   # add GOOGLE_API_KEY and SERPAPI_API_KEY
 uv run pytest
+```
+
+Score a packet against hand-collected ground truth (see [ground_truth/README.md](ground_truth/README.md)):
+
+```bash
+uv run python -m claimagent.eval <claim_packet.json> ground_truth/ -v
 ```
 
 ## Layout
