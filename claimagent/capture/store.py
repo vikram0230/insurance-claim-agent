@@ -52,6 +52,9 @@ class FrameMeta(BaseModel):
     camera_to_world: Optional[list[list[float]]] = Field(default=None, description="4x4 ARKit camera transform, row-major")
     tracking_state: str = ""
     depth: Optional[DepthLayout] = None
+    display_rotation_cw: int = Field(default=0, description="Degrees to rotate the stored image clockwise to view it upright "
+                                                            "(iOS keyframes are stored in sensor orientation: 90)")
+    faces_redacted: int = Field(default=0, ge=0, description="Faces blurred on device before upload")
 
 
 class FrameRecord(FrameMeta):

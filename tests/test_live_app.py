@@ -232,6 +232,29 @@ def test_sweep_keyframe_frame_ref_and_end(client, tmp_path):
     assert saved["keyframe_count"] == 3 and saved["ended_at"]
 
 
+def test_room_export_is_stored(client, tmp_path):
+    sid = client.post("/api/sweeps", json={}).json()["sweep_id"]
+    room = {"walls": [{"dimensions": [3.05, 2.74, 0]}] * 4, "floors": [], "objects": [{"category": {"storage": {}}}]}
+    r = client.post(f"/api/sweeps/{sid}/room", content=json.dumps(room), headers={"Content-Type": "application/json"})
+    assert r.status_code == 200 and r.json()["walls"] == 4
+    assert (tmp_path / sid / "room_capture.json").exists()
+    assert client.post(f"/api/sweeps/{sid}/room", content=b"{}").status_code == 422
+    assert client.post(f"/api/sweeps/{sid}/room", content=b"not json").status_code == 422
+
+
+def test_ios_frame_meta_fields_round_trip(client):
+    sid = client.post("/api/sweeps", json={}).json()["sweep_id"]
+    meta = {"t_s": 1.0, "captured_at": "x", "display_rotation_cw": 90, "faces_redacted": 1,
+            "intrinsics": {"fx": 1450.1, "fy": 1450.1, "cx": 959.5, "cy": 719.5},
+            "camera_to_world": [[1, 0, 0, 0], [0, 1, 0, 0], [0, 0, 1, 0], [0, 0, 0, 1]]}
+    r = client.post(f"/api/sweeps/{sid}/keyframes", files={"image": ("k.jpg", _jpeg(_spines()), "image/jpeg")},
+                    data={"meta": json.dumps(meta)})
+    assert r.status_code == 200, r.text
+    from claimagent.app import server
+    rec = server.store.records(sid)[0]
+    assert rec.display_rotation_cw == 90 and rec.faces_redacted == 1 and rec.intrinsics.fx == 1450.1
+
+
 def test_bad_inputs_are_rejected(client):
     sid = client.post("/api/sweeps", json={}).json()["sweep_id"]
     r = client.post(f"/api/sweeps/{sid}/keyframes", files={"image": ("k.jpg", b"not a jpeg", "image/jpeg")},

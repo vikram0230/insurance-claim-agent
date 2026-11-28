@@ -23,6 +23,24 @@ Open http://127.0.0.1:8000, press **Start sweep**, and allow the microphone and 
 - Full-resolution keyframes are saved to `data/sweeps/<id>/frames/` and checked for blur, glare and darkness.
 - The live inventory panel fills in as shelves are logged and items are seen.
 
+## Run a sweep from the iPhone (LiDAR + RoomPlan)
+
+The iOS app in `ios/` runs one RoomPlan scan for the whole sweep. That gives:
+- the room geometry;
+- every camera frame with LiDAR depth, intrinsics and camera pose;
+- live voice with the agent.
+
+Faces are blurred on the phone (Apple Vision) before anything is uploaded.
+
+1. Start the server on your local network:
+   ```bash
+   uv run uvicorn claimagent.app.server:app --host 0.0.0.0 --port 8000
+   ```
+2. Open `ios/LibrarySweep.xcodeproj` in Xcode. Under **Signing & Capabilities**, choose your team, connect the iPhone, and run.
+3. In the app, enter `http://<your-mac-ip>:8000` (find the IP with `ipconfig getifaddr en0`) and press **Start sweep**.
+
+Requires an iPhone or iPad with LiDAR (Pro models).
+
 Check the Gemini Live connection on its own (uses one Live session):
 
 ```bash

@@ -15,3 +15,8 @@ docs/*
 .vscode/
 # Third-party footage used only for local development; never committed
 data/dev_footage/
+# Xcode per-user and build files
+xcuserdata/
+*.xcuserstate
+ios/build/
+DerivedData/

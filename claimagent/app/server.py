@@ -22,7 +22,7 @@ import logging
 from pathlib import Path
 from typing import Optional
 
-from fastapi import FastAPI, File, Form, HTTPException, UploadFile, WebSocket
+from fastapi import FastAPI, File, Form, HTTPException, Request, UploadFile, WebSocket
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, ValidationError
@@ -135,6 +135,30 @@ async def end_sweep(sweep_id: str) -> dict:
     result = s.end(force=True)
     ui_state(s)
     return result
+
+
+MAX_ROOM_BYTES = 10_000_000
+
+
+@app.post("/api/sweeps/{sweep_id}/room")
+async def upload_room(sweep_id: str, request: Request) -> dict:
+    """Store the RoomPlan CapturedRoom export (JSON) from the same sweep. Room dimensions
+    and areas are computed from it in code by the measurement stage."""
+    get_session(sweep_id)
+    body = await request.body()
+    if len(body) > MAX_ROOM_BYTES:
+        raise HTTPException(413, "room export too large")
+    try:
+        room = json.loads(body)
+    except json.JSONDecodeError:
+        raise HTTPException(422, "room export must be JSON")
+    if not isinstance(room, dict) or not any(k in room for k in ("walls", "floors", "objects")):
+        raise HTTPException(422, "not a RoomPlan CapturedRoom export")
+    path = store.sweep_dir(sweep_id) / "room_capture.json"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_bytes(body)
+    return {"ok": True, "walls": len(room.get("walls", [])), "objects": len(room.get("objects", [])),
+            "path": "room_capture.json"}
 
 
 @app.websocket("/ws/sweeps/{sweep_id}")
