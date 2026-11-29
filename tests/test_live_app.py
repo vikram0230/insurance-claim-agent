@@ -166,8 +166,8 @@ def test_notices_wait_while_conversation_is_busy(monkeypatch):
 
 # ---- key / model fallback ----------------------------------------------------------------
 
-def _err(code):
-    return (errors.ClientError if code < 500 else errors.ServerError)(code, {"error": {"code": code, "message": "x"}})
+def _err(code, message="x"):
+    return (errors.ClientError if code < 500 else errors.ServerError)(code, {"error": {"code": code, "message": message}})
 
 
 def test_fallback_skips_overloaded_model_then_exhausted_key():
@@ -180,7 +180,7 @@ def test_fallback_skips_overloaded_model_then_exhausted_key():
         if key == "k1" and model == "m1":
             raise _err(503)
         if key == "k1" and model == "m2":
-            raise _err(429)
+            raise _err(429, "Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel")
         return f"{key}:{model}"
 
     res = asyncio.run(llm.with_fallback(["m1", "m2"], call, keys=["k1", "k2"]))
@@ -318,3 +318,23 @@ def test_every_tool_call_is_persisted():
     b.run_tool("note_sighting", {"kind": "item", "label": "desk", "category": "furniture"})
     b.run_tool("note_sighting", {"kind": "item", "label": "lamp", "category": "lamp"})
     assert saved == [1, 2]
+
+
+def test_per_minute_rate_limit_waits_and_retries(monkeypatch):
+    llm.reset_exhausted()
+    slept, calls = [], []
+
+    async def fake_sleep(s):
+        slept.append(s)
+
+    monkeypatch.setattr(llm.asyncio, "sleep", fake_sleep)
+
+    async def call(client, model):
+        calls.append(model)
+        if len(calls) == 1:
+            raise _err(429, "Quota exceeded for metric GenerateRequestsPerMinutePerProjectPerModel")
+        return "ok"
+
+    res = asyncio.run(llm.with_fallback(["m1"], call, keys=["k1"]))
+    assert res.value == "ok" and slept == [llm.RATE_LIMIT_RETRY_S] and calls == ["m1", "m1"]
+    assert "k1" not in llm._exhausted_keys

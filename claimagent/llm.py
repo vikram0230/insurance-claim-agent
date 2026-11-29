@@ -11,6 +11,7 @@ fallback behaviour can be reported per stage.
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, TypeVar
@@ -62,10 +63,17 @@ class NoModelAvailable(RuntimeError):
         self.attempts = attempts
 
 
+RATE_LIMIT_RETRY_S = 20.0
+
+
 def _classify(exc: Exception) -> str:
+    """429 is either a per-minute rate limit (wait and retry) or a spent daily quota (next
+    key). Treating every 429 as a spent key stopped a batch of 6 parallel vision calls
+    from ever retrying (Phase 3, sweep 20261129-002307)."""
     code = getattr(exc, "code", None)
     if code == 429:
-        return "key_exhausted"
+        text = str(exc).lower()
+        return "key_exhausted" if ("perday" in text or "per day" in text or "daily" in text) else "rate_limited"
     if code in (503, 504, 404):
         return "model_unavailable"
     return "fatal"
@@ -83,19 +91,26 @@ async def with_fallback(models: list[str], call: Callable[[genai.Client, str], A
             attempts.append(Attempt(label, "-", "skipped: quota exhausted earlier"))
             continue
         for model in models:
-            try:
-                value = await call(client_for(key), model)
-                attempts.append(Attempt(label, model, "ok"))
-                return FallbackResult(value, label, model, attempts)
-            except errors.APIError as exc:
-                kind = _classify(exc)
-                attempts.append(Attempt(label, model, f"{kind} ({getattr(exc, 'code', '?')})"))
-                log.warning("Gemini %s/%s failed: %s", label, model, kind)
-                if kind == "fatal":
-                    raise
-                if kind == "key_exhausted":
-                    _exhausted_keys.add(key)
-                    break  # next key
+            for retry in range(2):
+                try:
+                    value = await call(client_for(key), model)
+                    attempts.append(Attempt(label, model, "ok"))
+                    return FallbackResult(value, label, model, attempts)
+                except errors.APIError as exc:
+                    kind = _classify(exc)
+                    attempts.append(Attempt(label, model, f"{kind} ({getattr(exc, 'code', '?')})"))
+                    log.warning("Gemini %s/%s failed: %s", label, model, kind)
+                    if kind == "fatal":
+                        raise
+                    if kind == "rate_limited" and retry == 0:
+                        await asyncio.sleep(RATE_LIMIT_RETRY_S)
+                        continue
+                    break
+            else:
+                continue
+            if attempts[-1].outcome.startswith("key_exhausted"):
+                _exhausted_keys.add(key)
+                break  # next key
     raise NoModelAvailable(attempts)
 
 
