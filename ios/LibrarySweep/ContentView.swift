@@ -121,6 +121,10 @@ struct SweepView: View {
             .frame(maxHeight: 120)
             HStack(spacing: 12) {
                 Text(depthLabel).font(.caption2)
+                HStack(spacing: 4) {
+                    Image(systemName: "mic.fill").font(.caption2)
+                    ProgressView(value: Double(model.micLevel)).frame(width: 50)
+                }
                 if model.facesBlurred > 0 { Text("faces blurred: \(model.facesBlurred)").font(.caption2) }
                 if model.uploadsFailed > 0 { Text("uploads dropped: \(model.uploadsFailed)").font(.caption2).foregroundStyle(.orange) }
             }

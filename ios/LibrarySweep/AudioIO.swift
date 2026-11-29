@@ -10,7 +10,6 @@ final class AudioIO {
     private let player = AVAudioPlayerNode()
     private let micFormat = AVAudioFormat(commonFormat: .pcmFormatInt16, sampleRate: 16_000, channels: 1, interleaved: true)!
     private let voiceFormat = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 24_000, channels: 1, interleaved: false)!
-    private var converter: AVAudioConverter?
     private(set) var running = false
 
     enum AudioError: LocalizedError {
@@ -38,8 +37,8 @@ final class AudioIO {
         let input = engine.inputNode
         try? input.setVoiceProcessingEnabled(true)
         let inFormat = input.outputFormat(forBus: 0)
-        converter = AVAudioConverter(from: inFormat, to: micFormat)
-        NSLog("LibrarySweep audio: input %@, converter %@", inFormat.description, converter == nil ? "FAILED" : "ok")
+        resamplePos = 0
+        NSLog("LibrarySweep audio: input %@", inFormat.description)
         input.installTap(onBus: 0, bufferSize: 2048, format: inFormat) { [weak self] buffer, _ in
             self?.forward(buffer, inRate: inFormat.sampleRate)
         }
@@ -81,24 +80,45 @@ final class AudioIO {
         player.play()
     }
 
+    /// Mic level 0...1 for the on-screen meter (called on the audio thread).
+    var onLevel: ((Float) -> Void)?
+    private var tapCalls = 0
+    private var resamplePos: Double = 0   // fractional read position carried across buffers
+
+    /// Resample the mic tap (Float32, usually 48 kHz, first channel) to PCM16 16 kHz.
+    ///
+    /// Phone sweep 20261129-000822: with AVAudioConverter fed one buffer per call
+    /// (returning .noDataNow afterwards), the engine started and the converter was created,
+    /// but not a single chunk came out, so the agent heard nothing. Linear interpolation is
+    /// plenty for speech recognition and has no hidden state to starve.
     private func forward(_ buffer: AVAudioPCMBuffer, inRate: Double) {
-        guard let converter else { return }
-        let capacity = AVAudioFrameCount(Double(buffer.frameLength) * micFormat.sampleRate / inRate) + 32
-        guard let out = AVAudioPCMBuffer(pcmFormat: micFormat, frameCapacity: capacity) else { return }
-        var fed = false
-        var error: NSError?
-        converter.convert(to: out, error: &error) { _, status in
-            if fed { status.pointee = .noDataNow; return nil }
-            fed = true
-            status.pointee = .haveData
-            return buffer
+        tapCalls += 1
+        if tapCalls == 1 || tapCalls % 200 == 0 {
+            NSLog("LibrarySweep audio: tap call %d, %d frames, %d ch", tapCalls, Int(buffer.frameLength), Int(buffer.format.channelCount))
         }
-        if let error { NSLog("LibrarySweep audio: convert error %@", error) }
-        guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData else { return }
+        guard let channels = buffer.floatChannelData, buffer.frameLength > 0, inRate > 0 else { return }
+        let input = channels[0]
+        let n = Int(buffer.frameLength)
+        let step = inRate / micFormat.sampleRate   // 3.0 for 48 kHz
+        var out = [Int16]()
+        out.reserveCapacity(Int(Double(n) / step) + 2)
+        var sumSquares: Float = 0
+        var pos = resamplePos
+        while pos < Double(n - 1) {
+            let i = Int(pos)
+            let frac = Float(pos - Double(i))
+            let v = input[i] * (1 - frac) + input[i + 1] * frac
+            sumSquares += v * v
+            out.append(Int16(max(-1, min(1, v)) * 32767))
+            pos += step
+        }
+        resamplePos = pos - Double(n)   // carry the remainder into the next buffer
+        guard !out.isEmpty else { return }
+        onLevel?(min(1, sqrt(sumSquares / Float(out.count)) * 8))
         chunksSent += 1
         if chunksSent == 1 || chunksSent % 100 == 0 {
-            NSLog("LibrarySweep audio: %d mic chunks sent (%d frames each)", chunksSent, Int(out.frameLength))
+            NSLog("LibrarySweep audio: %d mic chunks sent (%d samples each)", chunksSent, out.count)
         }
-        onMicChunk?(Data(bytes: samples[0], count: Int(out.frameLength) * 2))
+        onMicChunk?(out.withUnsafeBufferPointer { Data(buffer: $0) })
     }
 }

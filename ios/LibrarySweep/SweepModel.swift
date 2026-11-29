@@ -23,6 +23,7 @@ final class SweepModel: ObservableObject {
     @Published var uploadsFailed = 0
     @Published var depthOnLastKeyframe: Bool?
     @Published var facesBlurred = 0
+    @Published var micLevel: Float = 0
     @Published var roomExported = false
 
     let capture = CaptureController()
@@ -140,6 +141,9 @@ final class SweepModel: ObservableObject {
         switch msg["type"] as? String {
         case "ready":
             liveModel = msg["model"] as? String ?? ""
+            audio.onLevel = { [weak self] level in
+                DispatchQueue.main.async { self?.micLevel = level }
+            }
             audio.onMicChunk = { [weak self] pcm in
                 self?.socket.send(["type": "audio", "data": pcm.base64EncodedString()])
             }
