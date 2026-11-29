@@ -6,9 +6,9 @@
 | First draft of `books.csv` and `items.csv`, read from those photos | Claude (assistant), **not** the system under test | 2026-11-28 | **Draft: every row needs a human check** |
 | Titles and authors checked against the physical books | Policyholder | 2026-11-28 | Done (draft markers removed from `books.csv`) |
 | Approximate spine size classes (see below) | Policyholder | 2026-11-28 | Recorded; **not** per-book tape measurements |
-| 20 spines measured with a tape, one by one | Policyholder | | To do (only 8 books exist so far) |
+| Spines measured one by one | Policyholder | 2026-11-29 | 8 of 20 done. Heights to 1/4 in; thicknesses given as 1, 1/2 or 1/4 in (see note below) |
 | 15 prices looked up by hand | Claude, at the policyholder's request | 2026-11-28 | 4 of 15 (see price log); verify |
-| Room size | Policyholder | 2026-11-28 | 10 ft × 10 ft (3.048 m × 3.048 m, 9.29 m² floor); 2 windows. Given as round numbers, not yet taped to the inch |
+| Room size | Policyholder | 2026-11-29 | **11.5 ft × 10.5 ft** (3.505 × 3.200 m, 11.22 m² floor, 36.79 m² gross walls), measured as a rectangle; replaces the earlier round 10 × 10 ft. RoomPlan sees a ~0.63 × 1.22 m notch that has not been confirmed |
 | Ceiling height and door count | Policyholder | 2026-11-28 | 9 ft (2.743 m), 1 door. Gross wall area 33.45 m² (360 ft²) |
 | Door and window sizes | Policyholder | | Optional (wall area is gross) |
 
@@ -73,3 +73,14 @@ Only 4 of the 15 required prices exist. The 8-book shelf can't supply 15, and 4 
 | Non-book items | 24 | at least 8 (met) |
 | Measured spines | 0 | 20 |
 | Hand-checked prices | 0 | 15 |
+
+## Measured spines (policyholder, 2026-11-29)
+
+| Book | Height | Thickness |
+|---|---|---|
+| Hooked, Sapiens, Ikigai, 22 Laws, Thinking Fast and Slow | 7.75 in | 1, 1, 0.5, 0.5, 1.5 in |
+| The Tamil book | 8.5 in | 0.25 in |
+| When to Jump | 9.5 in | 1 in |
+| Ultralearning | 9.25 in | 1 in |
+
+These replace the earlier size-class estimates in `books.csv`. Thicknesses were given in steps of 1/4 in, so for a 1 in book the rounding alone can be up to ±12%. A millimetre ruler reading on a few books would separate measurement error from rounding.

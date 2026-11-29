@@ -1,11 +1,11 @@
 {
-  "length_m": 3.048,
-  "width_m": 3.048,
+  "length_m": 3.505,
+  "width_m": 3.2,
   "height_m": 2.743,
-  "floor_area_m2": 9.29,
-  "wall_area_m2": 33.45,
+  "floor_area_m2": 11.22,
+  "wall_area_m2": 36.79,
   "shelved_wall_area_m2": null,
   "windows": 2,
   "doors": 1,
-  "shape_notes": "User-reported 10 ft x 10 ft x 9 ft ceiling (rectangular), 1 door, 2 windows. wall_area_m2 is GROSS wall area = perimeter x ceiling height (openings not subtracted); door and window sizes not yet measured."
+  "shape_notes": "Policyholder-measured 11.5 ft x 10.5 ft, 9 ft ceiling, 1 door, 2 windows (2026-11-29). Measured as a rectangle; the RoomPlan scan shows a ~0.63 x 1.22 m notch, not yet confirmed. wall_area_m2 is GROSS (perimeter x height)."
 }
