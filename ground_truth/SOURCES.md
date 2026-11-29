@@ -84,3 +84,5 @@ Only 4 of the 15 required prices exist. The 8-book shelf can't supply 15, and 4 
 | Ultralearning | 9.25 in | 1 in |
 
 These replace the earlier size-class estimates in `books.csv`. Thicknesses were given in steps of 1/4 in, so for a 1 in book the rounding alone can be up to ±12%. A millimetre ruler reading on a few books would separate measurement error from rounding.
+
+Re-measured in millimetres (2026-11-29): Sapiens 3.0 cm, Ultralearning 2.5 cm, Tamil book "slightly less than 1 cm" (recorded as 0.95 cm). The other five thicknesses are still the 1/4-inch readings.

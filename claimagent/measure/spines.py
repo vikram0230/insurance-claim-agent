@@ -24,7 +24,7 @@ from claimagent.capture.store import FrameRecord
 
 INNER_SEARCH = 0.35   # an edge may move this fraction of the box size inwards
 OUTER_SEARCH = 0.12   # ...and this fraction outwards
-MIN_REFINED_FRACTION = 0.6   # refined thickness below 60% of the box width is treated as a misfire
+MIN_REFINED_FRACTION = 0.4   # refined thickness below 40% of the box width is treated as a misfire (0.6 rejected Hooked's correct inner-edge width)
 
 
 @dataclass
@@ -45,11 +45,25 @@ def _upright_gray(sweep_dir: Path, rec: FrameRecord, cache: dict) -> np.ndarray:
     return cache[rec.frame_ref]
 
 
-def _best_edge(profile: np.ndarray, lo: int, hi: int, fallback: int) -> int:
+INNER_EDGE_FRACTION = 0.6   # an edge "counts" if at least 60% as strong as the strongest in the window
+
+
+def _best_edge(profile: np.ndarray, lo: int, hi: int, fallback: int, center: float | None = None) -> int:
+    """Strongest edge in [lo, hi]; with ``center``, the strong edge NEAREST the spine centre.
+
+    Between two packed spines there is a dark gap with an edge on each side. Taking the
+    strongest edge often chose the gap's far side, adding the gap to the spine: on the
+    policyholder's measurements thickness was biased +2.8 mm (Sapiens 3.5 vs 3.0 cm,
+    Ultralearning 3.2 vs 2.5 cm). Taking the strong edge nearest the centre removed the
+    bias (-0.4 mm) and cut mean error from 18.4% to 16.3% (8 books; see MEASURE_NOTES)."""
     lo, hi = max(lo, 0), min(hi, len(profile) - 1)
     if hi <= lo:
         return fallback
-    return lo + int(np.argmax(profile[lo:hi + 1]))
+    seg = profile[lo:hi + 1]
+    if center is None:
+        return lo + int(np.argmax(seg))
+    strong = np.where(seg >= INNER_EDGE_FRACTION * seg.max())[0] + lo
+    return int(strong[np.argmin(np.abs(strong - center))])
 
 
 def refine_box(gray: np.ndarray, box_2d: list[int]) -> tuple[float, float, float, float]:
@@ -60,8 +74,9 @@ def refine_box(gray: np.ndarray, box_2d: list[int]) -> tuple[float, float, float
     # Column profile of horizontal gradient over the middle 60% of the spine's height.
     ya, yb = int(y0 + 0.2 * h), int(y1 - 0.2 * h)
     gx = np.abs(np.diff(gray[max(ya, 0):max(yb, ya + 1), :], axis=1)).mean(axis=0)
-    left = _best_edge(gx, int(x0 - OUTER_SEARCH * w), int(x0 + INNER_SEARCH * w), int(x0))
-    right = _best_edge(gx, int(x1 - INNER_SEARCH * w), int(x1 + OUTER_SEARCH * w), int(x1))
+    cx = (x0 + x1) / 2
+    left = _best_edge(gx, int(x0 - OUTER_SEARCH * w), int(x0 + INNER_SEARCH * w), int(x0), center=cx)
+    right = _best_edge(gx, int(x1 - INNER_SEARCH * w), int(x1 + OUTER_SEARCH * w), int(x1), center=cx)
     # Row profile of vertical gradient over the middle 60% of the refined width.
     xa, xb = int(left + 0.2 * (right - left)), int(right - 0.2 * (right - left))
     gy = np.abs(np.diff(gray[:, max(xa, 0):max(xb, xa + 1)], axis=0)).mean(axis=1)
