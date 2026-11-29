@@ -87,14 +87,14 @@ async def open_live(stack: contextlib.AsyncExitStack, config: types.LiveConnectC
                 continue
             try:
                 live = await stack.enter_async_context(client_for(key).aio.live.connect(model=model, config=config))
-                attempts.append(f"{_key_label(ki)}/{model}: ok")
-                return live, _key_label(ki), model, attempts
+                attempts.append(f"{_key_label(ki, key)}/{model}: ok")
+                return live, _key_label(ki, key), model, attempts
             except errors.APIError as exc:
-                attempts.append(f"{_key_label(ki)}/{model}: {getattr(exc, 'code', '?')}")
+                attempts.append(f"{_key_label(ki, key)}/{model}: {getattr(exc, 'code', '?')}")
                 if getattr(exc, "code", None) == 429:
                     mark_exhausted(key, model)          # this model on this key only
             except Exception as exc:  # websocket handshake errors carry no APIError code
-                attempts.append(f"{_key_label(ki)}/{model}: {type(exc).__name__}: {str(exc)[:120]}")
+                attempts.append(f"{_key_label(ki, key)}/{model}: {type(exc).__name__}: {str(exc)[:120]}")
     raise LiveUnavailable("; ".join(attempts) or "no GOOGLE_API_KEY configured")
 
 

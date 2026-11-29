@@ -411,3 +411,12 @@ def test_second_leak_form_is_stripped_and_capture_stops_after_end():
     s.end(force=True)
     assert not s.request_recapture("A1", "blur")["ok"]
     assert not s.log_shelf("A2")["ok"]
+
+
+def test_key_order_setting(monkeypatch):
+    from claimagent import config
+    monkeypatch.setenv("GOOGLE_API_KEY", "aaa"); monkeypatch.setenv("GOOGLE_API_KEY2", "bbb"); monkeypatch.setenv("GOOGLE_API_KEY3", "ccc")
+    monkeypatch.setenv("GOOGLE_API_KEY_ORDER", "3,1")
+    keys = config.google_api_keys()
+    assert keys[:3] == ["ccc", "aaa", "bbb"]
+    assert config.key_label("ccc") == "GOOGLE_API_KEY3"

@@ -37,7 +37,12 @@ def client_for(key: str) -> genai.Client:
     return _clients[key]
 
 
-def _key_label(i: int) -> str:
+def _key_label(i: int, key: str | None = None) -> str:
+    """Env-var name of a key for logs (never the key). Uses the configured name when known,
+    so a custom GOOGLE_API_KEY_ORDER is reported correctly; else the position."""
+    from .config import _LABELS
+    if key is not None and key in _LABELS:
+        return _LABELS[key]
     return "GOOGLE_API_KEY" if i == 0 else f"GOOGLE_API_KEY{i + 1}"
 
 
@@ -100,7 +105,7 @@ async def with_fallback(models: list[str], call: Callable[[genai.Client, str], A
     attempts: list[Attempt] = []
     for model in models:
         for ki, key in enumerate(keys):
-            label = _key_label(ki)
+            label = _key_label(ki, key)
             if is_exhausted(key, model):
                 attempts.append(Attempt(label, model, "skipped: daily quota spent earlier"))
                 continue
