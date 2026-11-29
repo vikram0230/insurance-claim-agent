@@ -25,6 +25,8 @@ final class SweepModel: ObservableObject {
     @Published var facesBlurred = 0
     @Published var micLevel: Float = 0
     @Published var roomExported = false
+    @Published var packetSummary = ""
+    @Published var reportURL: URL?
 
     let capture = CaptureController()
     private let audio = AudioIO()
@@ -159,6 +161,11 @@ final class SweepModel: ObservableObject {
             notice = msg["text"] as? String ?? ""
         case "state":
             applyState(msg["state"] as? [String: Any] ?? [:])
+        case "packet_ready":
+            packetSummary = msg["summary"] as? String ?? ""
+            if let path = msg["report_url"] as? String, let base = api?.base { reportURL = URL(string: path, relativeTo: base)?.absoluteURL }
+        case "packet_failed":
+            notice = "Building the claim packet failed; the saved frames are kept."
         case "error":
             notice = msg["message"] as? String ?? "Error"
         default:

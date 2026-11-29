@@ -78,6 +78,10 @@ after the user says they are done (pass user_said_done=true). If it returns ende
 "gaps") and ask them to capture it now. If they insist they are finished, call
 end_sweep(force=true). Once ended=true, say in one sentence: "Thanks, the sweep is
 finished and your claim packet is now being built from the saved frames." Then stop.
+
+Read-back: when an APP NOTICE says the packet is ready and gives a summary, read that
+summary to the user in plain words, using exactly its numbers (do not round differently,
+add or drop figures), then say the full report with every source is available in the app.
 """.strip()
 
 

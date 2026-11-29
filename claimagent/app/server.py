@@ -17,6 +17,7 @@ only while testing with the phone.
 
 from __future__ import annotations
 
+import asyncio
 import json
 import logging
 from pathlib import Path
@@ -41,6 +42,8 @@ MAX_KEYFRAME_BYTES = 8_000_000
 MAX_DEPTH_BYTES = 4 * 512 * 512
 
 app = FastAPI(title="Library contents claim agent")
+pipelines: dict[str, asyncio.Task] = {}
+ROOM_WAIT_S = 90   # phone sweeps: wait this long after Finish for RoomPlan's room upload
 store = KeyframeStore(settings.sweeps_dir)
 sessions: dict[str, SweepSession] = {}
 bridges: dict[str, LiveBridge] = {}
@@ -49,6 +52,7 @@ bridges: dict[str, LiveBridge] = {}
 def ui_state(s: SweepSession) -> dict:
     """Persist the session and return what the live inventory panel shows."""
     s.save(settings.sweeps_dir)
+    _maybe_start_pipeline(s)
     return {
         "status": s.status(),
         "shelves": [vars(x) for x in s.shelves.values()],
@@ -56,6 +60,51 @@ def ui_state(s: SweepSession) -> dict:
         "facts": [vars(x) for x in s.facts],
         "ended": s.ended_at is not None,
     }
+
+
+def _maybe_start_pipeline(s: SweepSession) -> None:
+    """Start the background pipeline once, as soon as a sweep has ended."""
+    if not s.ended_at or s.id in pipelines:
+        return
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return   # called from a worker thread; the next async call will start it
+    pipelines[s.id] = loop.create_task(_run_pipeline(s))
+
+
+async def _run_pipeline(s: SweepSession) -> None:
+    from claimagent.pipeline import run_all, summary_for_voice
+    room = store.sweep_dir(s.id) / "room_capture.json"
+    if any(k in s.device for k in ("iPhone", "iPad")):
+        for _ in range(ROOM_WAIT_S):
+            if room.exists():
+                break
+            await asyncio.sleep(1)
+    s.packet_state = "building"
+    ui_state(s)
+    bridge = bridges.get(s.id)
+    if bridge:
+        await bridge.push_state()
+    try:
+        result = await run_all(s.id)
+        s.packet_summary = summary_for_voice(result["packet"])
+        s.packet_state = "ready"
+        log.info("sweep %s packet ready in %ss: %s", s.id, result["packet"].sweep.packet_ready_s, s.packet_summary)
+    except Exception:
+        log.exception("pipeline failed for sweep %s", s.id)
+        s.packet_state = "failed"
+    s.save(settings.sweeps_dir)
+    bridge = bridges.get(s.id)
+    if bridge:
+        await bridge.push_state()
+        await bridge.send({"type": "packet_ready" if s.packet_state == "ready" else "packet_failed",
+                           "report_url": f"/sweeps/{s.id}/report.html", "summary": s.packet_summary})
+        if s.packet_state == "ready":
+            await bridge.notify("The claim packet is ready. Read this summary to the user: " + s.packet_summary, urgent=True)
+        else:
+            await bridge.notify("Building the claim packet failed. Tell the user the saved frames are kept and a person "
+                                "will build the packet; do not give any figures.", urgent=True)
 
 
 def get_session(sweep_id: str) -> SweepSession:
@@ -183,3 +232,7 @@ def index() -> FileResponse:
 
 
 app.mount("/static", StaticFiles(directory=STATIC), name="static")
+# Each sweep folder (report.html, frames, report assets, claim_packet.json) under /sweeps/<id>/,
+# so the report's relative links to frames resolve. No auth by design: localhost / LAN only.
+settings.sweeps_dir.mkdir(parents=True, exist_ok=True)
+app.mount("/sweeps", StaticFiles(directory=settings.sweeps_dir), name="sweeps")

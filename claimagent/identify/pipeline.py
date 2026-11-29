@@ -67,7 +67,7 @@ def book_record(b: PhysicalBook, m) -> dict:
     }
 
 
-async def run(sweep_id: str, n_frames: int = 6, reuse: bool = False) -> dict:
+async def run(sweep_id: str, n_frames: int = 6, reuse: bool = False, sem: asyncio.Semaphore | None = None) -> dict:
     store = KeyframeStore(settings.sweeps_dir)
     sweep_dir = store.sweep_dir(sweep_id)
     out = sweep_dir / "identify"
@@ -86,12 +86,17 @@ async def run(sweep_id: str, n_frames: int = 6, reuse: bool = False) -> dict:
         selected = select_frames(recs, limit=n_frames)
         timings["select_s"] = round(time.monotonic() - t0, 2)
         t1 = time.monotonic()
-        results = []
-        for r in selected:                        # sequential: the free tier rate-limits bursts
-            try:
-                results.append(await detect_spines(sweep_dir, r))
-            except Exception as exc:
-                results.append(DetectionResult(r.frame_ref, "", "", 0.0, [], attempts=[f"failed: {exc!s:.200}"]))
+        # Concurrency is a setting: 1 on the free tier (bursts get 429s), higher with a paid key.
+        sem = sem or asyncio.Semaphore(1)
+
+        async def one(r):
+            async with sem:
+                try:
+                    return await detect_spines(sweep_dir, r)
+                except Exception as exc:
+                    return DetectionResult(r.frame_ref, "", "", 0.0, [], attempts=[f"failed: {exc!s:.200}"])
+
+        results = list(await asyncio.gather(*(one(r) for r in selected)))
         timings["detect_s"] = round(time.monotonic() - t1, 2)
         save_detections(out, results)
 

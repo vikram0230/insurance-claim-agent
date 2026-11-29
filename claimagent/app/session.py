@@ -111,6 +111,8 @@ class SweepSession:
     last_frame_ref: str = ""
     media_stats: dict = field(default_factory=dict)
     tool_log: list[dict] = field(default_factory=list)
+    packet_state: str = "not started"        # not started | building | ready | failed
+    packet_summary: str = ""
     revision: int = 0
     _recent_sharpness: deque = field(default_factory=lambda: deque(maxlen=12), repr=False)
     _last_coached: dict[str, float] = field(default_factory=dict, repr=False)
@@ -256,7 +258,10 @@ class SweepSession:
             "provisional_sightings": {"books": sum(s.kind == "book" for s in self.sightings),
                                       "items": sum(s.kind == "item" for s in self.sightings)},
             "user_facts": len(self.facts),
-            "packet_status": "not started: the packet is built after the sweep ends",
+            "packet_status": {"not started": "not started: the packet is built after the sweep ends",
+                              "building": "building now from the saved frames",
+                              "ready": "ready: " + self.packet_summary,
+                              "failed": "failed: a human will build it from the saved frames"}.get(self.packet_state, self.packet_state),
             "note": "Sightings are provisional. Counts, titles and prices come from the background "
                     "stages after the sweep; do not state totals or prices.",
         }

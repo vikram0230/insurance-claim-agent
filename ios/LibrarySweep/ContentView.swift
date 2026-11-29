@@ -151,9 +151,19 @@ struct SweepView: View {
             Label("Processing the room scan…", systemImage: "hourglass").padding(8)
                 .background(.ultraThinMaterial, in: Capsule())
         case .done:
-            Label(model.roomExported ? "Sweep saved. The claim packet is being built." : "Sweep saved (room scan missing).",
-                  systemImage: "checkmark.circle").padding(8)
-                .background(.ultraThinMaterial, in: Capsule())
+            if let url = model.reportURL {
+                VStack(alignment: .leading, spacing: 6) {
+                    Label("Claim packet ready", systemImage: "checkmark.seal").font(.headline)
+                    Text(model.packetSummary).font(.caption)
+                    Link("Open report", destination: url).buttonStyle(.borderedProminent)
+                }
+                .padding(10)
+                .background(.ultraThinMaterial, in: RoundedRectangle(cornerRadius: 12))
+            } else {
+                Label(model.roomExported ? "Sweep saved. Building the claim packet…" : "Sweep saved (room scan missing). Building the claim packet…",
+                      systemImage: "hourglass").padding(8)
+                    .background(.ultraThinMaterial, in: Capsule())
+            }
         default:
             EmptyView()
         }

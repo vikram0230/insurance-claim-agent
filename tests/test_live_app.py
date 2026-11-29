@@ -338,3 +338,49 @@ def test_per_minute_rate_limit_waits_and_retries(monkeypatch):
     res = asyncio.run(llm.with_fallback(["m1"], call, keys=["k1"]))
     assert res.value == "ok" and slept == [llm.RATE_LIMIT_RETRY_S] and calls == ["m1", "m1"]
     assert "k1" not in llm._exhausted_keys
+
+
+def test_sweep_end_starts_pipeline_once_and_reads_back_code_summary(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+    from claimagent.app import server
+    import claimagent.pipeline as pl
+    monkeypatch.setattr(server, "store", server.KeyframeStore(tmp_path))
+    monkeypatch.setattr(server, "settings", server.Settings(sweeps_dir=tmp_path))
+    server.sessions.clear(); server.pipelines.clear(); server.bridges.clear()
+    calls = []
+
+    async def fake_run_all(sweep_id, reuse=False):
+        calls.append(sweep_id)
+        return {"packet": SimpleNamespace(sweep=SimpleNamespace(packet_ready_s=42.0))}
+
+    monkeypatch.setattr(pl, "run_all", fake_run_all)
+    monkeypatch.setattr(pl, "summary_for_voice", lambda p: "8 books found, 7 identified")
+
+    class FakeBridge:
+        def __init__(self):
+            self.sent, self.notes = [], []
+
+        async def push_state(self):
+            pass
+
+        async def send(self, m):
+            self.sent.append(m)
+
+        async def notify(self, text, urgent=False):
+            self.notes.append((text, urgent))
+
+    async def scenario():
+        s = SweepSession.new("US", "USD", device="test browser")
+        server.sessions[s.id] = s
+        bridge = server.bridges[s.id] = FakeBridge()
+        s.end(force=True)
+        server.ui_state(s)
+        server.ui_state(s)                         # a second state push must not start it again
+        await server.pipelines[s.id]
+        return s, bridge
+
+    s, bridge = asyncio.run(scenario())
+    assert calls == [s.id] and s.packet_state == "ready"
+    assert "ready: 8 books found" in s.status()["packet_status"]
+    assert any(m["type"] == "packet_ready" and m["report_url"].endswith("/report.html") for m in bridge.sent)
+    assert bridge.notes and "8 books found, 7 identified" in bridge.notes[-1][0] and bridge.notes[-1][1]
