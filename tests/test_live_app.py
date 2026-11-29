@@ -118,6 +118,8 @@ def test_bridge_routes_every_tool():
     assert b.run_tool("record_user_fact", {"kind": "art_status", "subject": "Ganesha picture", "fact": "print"})["ok"]
     assert b.run_tool("get_sweep_status", {})["current_shelf"] == "A1"
     assert not b.run_tool("end_sweep", {"force": True})["ended"]   # the user never said they were done
+    s.transcript.append({"t_s": s.t(), "speaker": "user", "text": "Do you see the table?"})
+    assert not b.run_tool("end_sweep", {"user_said_done": True, "force": True})["ended"]   # a question isn't "done"
     s.transcript.append({"t_s": s.t(), "speaker": "user", "text": "I'm done"})
     assert not b.run_tool("end_sweep", {"user_said_done": True})["ended"]   # gaps: no sharp frames, no room pan
     assert b.run_tool("end_sweep", {"user_said_done": True, "force": True})["ended"]
@@ -299,3 +301,20 @@ def test_store_records_center_depth(tmp_path):
     z[0, :] = 3.0  # edges don't count
     rec_ = store.save("s", _jpeg(_spines(64, 64)), meta, z.tobytes())
     assert rec_.center_depth_m == 0.6
+
+
+def test_said_done_phrases():
+    from claimagent.app.live import said_done
+    for yes in ["I'm done", "that's all", "Yes, I'm finished.", "that's it", "we're good, end the sweep"]:
+        assert said_done(yes), yes
+    for no in ["Do you set the table?", "You got the whole picture?", "Okay.", "", "are you done?"]:
+        assert not said_done(no), no
+
+
+def test_every_tool_call_is_persisted():
+    saved = []
+    s = SweepSession.new("US", "USD")
+    b = LiveBridge(ws=None, session=s, on_change=lambda x: saved.append(len(x.sightings)))
+    b.run_tool("note_sighting", {"kind": "item", "label": "desk", "category": "furniture"})
+    b.run_tool("note_sighting", {"kind": "item", "label": "lamp", "category": "lamp"})
+    assert saved == [1, 2]

@@ -44,6 +44,16 @@ SPEECH_RMS = 500.0        # PCM16 RMS above which a chunk is treated as speech, 
 _THOUGHT = re.compile(r"\S?(?<![A-Za-z])thought\s*\n.*", re.DOTALL | re.IGNORECASE)
 
 
+_DONE = re.compile(r"\b(done|finished|that'?s (all|it|everything)|all set|nothing else|we'?re good|end (the )?sweep|i'?m good|wrap (it )?up)\b",
+                   re.IGNORECASE)
+
+
+def said_done(text: str) -> bool:
+    """True if the user's own words say they are finished. A question never counts."""
+    t = text.strip()
+    return bool(t) and not t.endswith("?") and bool(_DONE.search(t))
+
+
 def strip_thoughts(text: str) -> str:
     return _THOUGHT.sub("", text).strip()
 
@@ -147,6 +157,11 @@ class LiveBridge:
         self.session.tool_log.append({"t_s": self.session.t(), "name": name, "args": args, "ok": ok,
                                       **({"error": result.get("error") or result.get("gaps")} if not ok else {})})
         log.info("sweep %s tool %s(%s) -> %s", self.session.id, name, args, "ok" if ok else result)
+        # Phone sweep 20261129-002307: five room items noted in one batch after end_sweep were
+        # kept in memory but never written, because the file was only saved after the reply
+        # to Gemini, which failed as the session closed. Save after every call instead.
+        with contextlib.suppress(Exception):
+            self.on_change(self.session)
         return result
 
     def _dispatch(self, name: str, args: dict[str, Any]) -> dict:
@@ -165,12 +180,20 @@ class LiveBridge:
             # Phone sweep 20261129-001211: the agent ended the sweep on its own while the
             # user was still capturing ("sweep is not finished yet"). Ending now needs the
             # user to have said so, and to have spoken recently.
-            if not args.get("user_said_done") or not self._user_spoke_within(END_CONFIRM_WINDOW_S):
+            # Sweep 20261129-002307: the agent passed user_said_done=true after the user asked
+            # "Do you see the table?". The user's latest words must actually say they are done.
+            if (not args.get("user_said_done") or not self._user_spoke_within(END_CONFIRM_WINDOW_S)
+                    or not said_done(self._last_user_text())):
                 return {"ok": False, "ended": False,
                         "error": "Do not end the sweep yourself. Ask the user whether they are done and wait for "
                                  "their answer; call end_sweep(user_said_done=true) only after they say yes."}
             return s.end(force=bool(args.get("force", False)))
         return {"ok": False, "error": f"unknown tool {name}"}
+
+    def _last_user_text(self) -> str:
+        if self._pending["user"].strip():
+            return self._pending["user"]
+        return next((t["text"] for t in reversed(self.session.transcript) if t["speaker"] == "user"), "")
 
     def _user_spoke_within(self, seconds: float) -> bool:
         if self._pending["user"].strip():
