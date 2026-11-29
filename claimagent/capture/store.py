@@ -66,6 +66,7 @@ class FrameRecord(FrameMeta):
     glare_fraction: float
     brightness: float
     issues: list[str] = Field(default_factory=list)
+    center_depth_m: Optional[float] = Field(default=None, description="Median LiDAR depth of the central half of the frame")
 
 
 class KeyframeStore:
@@ -108,6 +109,13 @@ class KeyframeStore:
             if meta.depth.has_confidence and (confidence is None or len(confidence) != n):
                 raise ValueError(f"confidence must be {n} bytes of uint8")
         quality = assess_jpeg(jpeg)
+        center_depth = None
+        if depth is not None:
+            z = np.frombuffer(depth, dtype="<f4").reshape(meta.depth.height, meta.depth.width)
+            h, w = z.shape
+            c = z[h // 4: 3 * h // 4, w // 4: 3 * w // 4]
+            c = c[np.isfinite(c) & (c > 0)]
+            center_depth = round(float(np.median(c)), 3) if c.size else None
         seq = self._allocate(sweep_id)
         frames = self.sweep_dir(sweep_id) / "frames"
         frames.mkdir(parents=True, exist_ok=True)
@@ -127,6 +135,7 @@ class KeyframeStore:
             glare_fraction=quality.glare_fraction,
             brightness=quality.brightness,
             issues=quality.issues,
+            center_depth_m=center_depth,
         )
         (frames / f"{stem}.json").write_text(record.model_dump_json(indent=2))
         return record

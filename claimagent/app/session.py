@@ -36,6 +36,10 @@ MIN_HISTORY = 5            # frames needed before the relative check applies
 COACH_RUN = 2              # consecutive keyframes with the same issue before coaching
 COACH_COOLDOWN_S = 20.0    # at most one prompt per issue kind per 20 s
 ROOM = "ROOM"              # pseudo-shelf for the wall-and-floor pan
+# Phone sweep 20261129-001211: shelf frames were taken from ~0.95 m (LiDAR median), where a
+# 1.3 cm spine is ~17 px wide at 1920x1440, and the two thinnest titles were not read.
+# On a shelf, frames farther than this count as "far" and trigger "step closer".
+FAR_FROM_SHELF_M = 0.75
 MIN_ROOM_KEYFRAMES = 6     # ~9 s of room pan at one keyframe per 1.5 s
 _QUESTION_START = ("is ", "are ", "was ", "do ", "does ", "did ", "can ", "could ", "would ",
                    "should ", "what ", "which ", "who ", "how ", "where ", "when ", "why ")
@@ -106,6 +110,7 @@ class SweepSession:
     keyframe_count: int = 0
     last_frame_ref: str = ""
     media_stats: dict = field(default_factory=dict)
+    tool_log: list[dict] = field(default_factory=list)
     revision: int = 0
     _recent_sharpness: deque = field(default_factory=lambda: deque(maxlen=12), repr=False)
     _last_coached: dict[str, float] = field(default_factory=dict, repr=False)
@@ -134,6 +139,9 @@ class SweepSession:
             issues.append("blur")
         if "blur" not in issues:
             self._recent_sharpness.append(rec.sharpness)
+        if (self.current_shelf and self.current_shelf != ROOM and rec.center_depth_m is not None
+                and rec.center_depth_m > FAR_FROM_SHELF_M):
+            issues.append("far")
         shelf = self.shelves.get(self.current_shelf or "")
         if shelf:
             shelf.keyframes.append(rec.frame_ref)
@@ -143,7 +151,7 @@ class SweepSession:
                     shelf.quality_issues[i] = shelf.quality_issues.get(i, 0) + 1
             else:
                 shelf.good_keyframes += 1
-        for kind in ("blur", "glare", "dark"):
+        for kind in ("blur", "glare", "dark", "far"):
             self._issue_run[kind] = self._issue_run.get(kind, 0) + 1 if kind in issues else 0
         self._touch()
         return self._coach(rec.frame_ref)
@@ -153,9 +161,11 @@ class SweepSession:
             "blur": "The last few frames are blurred. Ask the user to slow down and hold the phone steady.",
             "glare": "The last few frames have glare washing out the spines. Ask the user to tilt the phone or step to one side.",
             "dark": "The last few frames are too dark to read spines. Ask the user to turn on a light or move closer.",
+            "far": f"The phone is more than {FAR_FROM_SHELF_M:.2f} m from the shelf, so thin spines are unreadable. "
+                   "Ask the user to step closer, about an arm's length from the books.",
         }
         now = time.monotonic()
-        for kind in ("blur", "glare", "dark"):
+        for kind in ("blur", "glare", "dark", "far"):
             if self._issue_run.get(kind, 0) >= COACH_RUN and now - self._last_coached.get(kind, -1e9) >= COACH_COOLDOWN_S:
                 self._last_coached[kind] = now
                 where = f" (shelf {self.current_shelf})" if self.current_shelf else ""

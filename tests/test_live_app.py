@@ -117,8 +117,11 @@ def test_bridge_routes_every_tool():
     assert b.run_tool("note_sighting", {"kind": "item", "label": "floor lamp", "category": "lamp"})["ok"]
     assert b.run_tool("record_user_fact", {"kind": "art_status", "subject": "Ganesha picture", "fact": "print"})["ok"]
     assert b.run_tool("get_sweep_status", {})["current_shelf"] == "A1"
-    assert not b.run_tool("end_sweep", {})["ended"]          # no sharp frames, no room pan
-    assert b.run_tool("end_sweep", {"force": True})["ended"]
+    assert not b.run_tool("end_sweep", {"force": True})["ended"]   # the user never said they were done
+    s.transcript.append({"t_s": s.t(), "speaker": "user", "text": "I'm done"})
+    assert not b.run_tool("end_sweep", {"user_said_done": True})["ended"]   # gaps: no sharp frames, no room pan
+    assert b.run_tool("end_sweep", {"user_said_done": True, "force": True})["ended"]
+    assert any(not t["ok"] for t in s.tool_log) and s.tool_log[-1]["name"] == "end_sweep"
     assert not b.run_tool("nope", {})["ok"]
 
 
@@ -262,3 +265,37 @@ def test_bad_inputs_are_rejected(client):
     assert r.status_code == 422
     assert client.get(f"/api/sweeps/{sid}/frames/..%2F..%2Fetc").status_code in (400, 404)
     assert client.get("/api/sweeps/nope").status_code == 404
+
+
+def test_far_from_shelf_coaches_step_closer_but_not_in_room_pan():
+    s = SweepSession.new("US", "USD")
+    s.log_shelf("A1")
+    far = rec(500).model_copy(update={"center_depth_m": 0.95})
+    assert s.on_keyframe(far) is None
+    note = s.on_keyframe(far)
+    assert note and note.kind == "far" and s.shelves["A1"].good_keyframes == 0
+    s.log_shelf("ROOM")
+    assert s.on_keyframe(rec(500).model_copy(update={"center_depth_m": 2.0})) is None
+    assert s.shelves["ROOM"].good_keyframes == 1
+
+
+def test_thoughts_are_stripped_and_language_is_pinned():
+    from claimagent.app.live import strip_thoughts
+    from claimagent.app.prompts import live_config
+    leaked = "Is that right? We'll start at the left.嬌thought\nThe user needs to confirm.*Awaiting user response...*"
+    assert strip_thoughts(leaked) == "Is that right? We'll start at the left."
+    assert strip_thoughts("I thought so too.") == "I thought so too."
+    cfg = live_config("US", "USD", "Kore")
+    assert cfg.speech_config.language_code == "en-US"
+    assert cfg.input_audio_transcription.language_codes == ["en-US"]
+
+
+def test_store_records_center_depth(tmp_path):
+    import numpy as np
+    from claimagent.capture.store import DepthLayout, FrameMeta, KeyframeStore
+    store = KeyframeStore(tmp_path)
+    meta = FrameMeta(t_s=0, captured_at="x", depth=DepthLayout(width=8, height=8))
+    z = np.full((8, 8), 0.6, dtype="<f4")
+    z[0, :] = 3.0  # edges don't count
+    rec_ = store.save("s", _jpeg(_spines(64, 64)), meta, z.tobytes())
+    assert rec_.center_depth_m == 0.6

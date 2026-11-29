@@ -41,14 +41,15 @@ SPEECH_RMS = 500.0        # PCM16 RMS above which a chunk is treated as speech, 
 
 # Phone sweep 20261129-000203: the live model's output transcription contained its own
 # reasoning ("…thought\nThe user needs to confirm…*Awaiting user response...*").
-_THOUGHT = re.compile(r"\S?\bthought\b\s*\n.*", re.DOTALL | re.IGNORECASE)
+_THOUGHT = re.compile(r"\S?(?<![A-Za-z])thought\s*\n.*", re.DOTALL | re.IGNORECASE)
 
 
 def strip_thoughts(text: str) -> str:
     return _THOUGHT.sub("", text).strip()
 
 
-USER_QUIET_S = 2.5       # wait this long after the user's last words before a notice
+END_CONFIRM_WINDOW_S = 30.0  # the user must have spoken this recently for the agent to end the sweep
+USER_QUIET_S = 2.5      # wait this long after the user's last words before a notice
 NOTICE_MAX_AGE_S = 8.0    # a notice older than this describes frames that are gone; drop it
 MAX_AUDIO_BYTES = 64_000
 MAX_FRAME_BYTES = 400_000
@@ -136,6 +137,19 @@ class LiveBridge:
 
     # ---- tools --------------------------------------------------------------------------
     def run_tool(self, name: str, args: dict[str, Any]) -> dict:
+        """Run one tool call and record it in the sweep's tool log."""
+        try:
+            result = self._dispatch(name, args)
+        except Exception as exc:  # a tool bug must not kill the call
+            log.exception("tool %s failed", name)
+            result = {"ok": False, "error": f"{name} failed: {type(exc).__name__}"}
+        ok = result.get("ok", True) is not False
+        self.session.tool_log.append({"t_s": self.session.t(), "name": name, "args": args, "ok": ok,
+                                      **({"error": result.get("error") or result.get("gaps")} if not ok else {})})
+        log.info("sweep %s tool %s(%s) -> %s", self.session.id, name, args, "ok" if ok else result)
+        return result
+
+    def _dispatch(self, name: str, args: dict[str, Any]) -> dict:
         s = self.session
         if name == "log_shelf":
             return s.log_shelf(str(args.get("shelf", "")), str(args.get("description", "")), args.get("book_estimate"))
@@ -148,19 +162,28 @@ class LiveBridge:
         if name == "get_sweep_status":
             return s.status()
         if name == "end_sweep":
+            # Phone sweep 20261129-001211: the agent ended the sweep on its own while the
+            # user was still capturing ("sweep is not finished yet"). Ending now needs the
+            # user to have said so, and to have spoken recently.
+            if not args.get("user_said_done") or not self._user_spoke_within(END_CONFIRM_WINDOW_S):
+                return {"ok": False, "ended": False,
+                        "error": "Do not end the sweep yourself. Ask the user whether they are done and wait for "
+                                 "their answer; call end_sweep(user_said_done=true) only after they say yes."}
             return s.end(force=bool(args.get("force", False)))
         return {"ok": False, "error": f"unknown tool {name}"}
+
+    def _user_spoke_within(self, seconds: float) -> bool:
+        if self._pending["user"].strip():
+            return True
+        now = self.session.t()
+        return any(t["speaker"] == "user" and now - t["t_s"] <= seconds for t in self.session.transcript[-6:])
 
     async def _handle_tool_calls(self, calls) -> None:
         responses = []
         for fc in calls:
             name, args = str(fc.name or ""), dict(fc.args or {})
             started = time.monotonic()
-            try:
-                result = self.run_tool(name, args)
-            except Exception as exc:  # a tool bug must not kill the call
-                log.exception("tool %s failed", name)
-                result = {"ok": False, "error": f"{name} failed: {type(exc).__name__}"}
+            result = self.run_tool(name, args)
             await self.send({"type": "tool", "name": name, "args": args, "result": result,
                              "ms": int((time.monotonic() - started) * 1000)})
             responses.append(types.FunctionResponse(id=fc.id, name=name, response=result,
