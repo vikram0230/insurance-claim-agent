@@ -70,6 +70,11 @@ final class SweepModel: ObservableObject {
             return
         }
         UserDefaults.standard.set(base.absoluteString, forKey: "serverURL")
+        // Ask for the mic before anything else; a sweep the agent can't hear is useless.
+        guard await AudioIO.requestPermission() else {
+            phase = .failed(AudioIO.AudioError.micDenied.localizedDescription)
+            return
+        }
         let api = SweepAPI(base: base)
         self.api = api
         do {
@@ -138,7 +143,7 @@ final class SweepModel: ObservableObject {
             audio.onMicChunk = { [weak self] pcm in
                 self?.socket.send(["type": "audio", "data": pcm.base64EncodedString()])
             }
-            do { try audio.start() } catch { notice = "Microphone: \(error.localizedDescription)" }
+            do { try audio.start() } catch { NSLog("LibrarySweep audio: start failed %@", String(describing: error)); notice = "Microphone: \(error.localizedDescription)" }
         case "audio":
             if let b64 = msg["data"] as? String, let data = Data(base64Encoded: b64) { audio.play(pcm16: data) }
         case "interrupted":

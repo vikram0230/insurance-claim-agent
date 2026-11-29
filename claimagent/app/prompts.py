@@ -162,5 +162,7 @@ def live_config(country: str, currency: str, voice: str) -> types.LiveConnectCon
         output_audio_transcription=types.AudioTranscriptionConfig(),
         realtime_input_config=types.RealtimeInputConfig(
             activity_handling=types.ActivityHandling.START_OF_ACTIVITY_INTERRUPTS),
+        # Keep the model's reasoning out of the spoken/transcribed output (it leaked once).
+        thinking_config=types.ThinkingConfig(include_thoughts=False),
         tools=tool_declarations(),
     )

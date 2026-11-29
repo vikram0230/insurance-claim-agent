@@ -105,6 +105,7 @@ class SweepSession:
     transcript: list[dict] = field(default_factory=list)
     keyframe_count: int = 0
     last_frame_ref: str = ""
+    media_stats: dict = field(default_factory=dict)
     revision: int = 0
     _recent_sharpness: deque = field(default_factory=lambda: deque(maxlen=12), repr=False)
     _last_coached: dict[str, float] = field(default_factory=dict, repr=False)

@@ -13,8 +13,24 @@ final class AudioIO {
     private var converter: AVAudioConverter?
     private(set) var running = false
 
+    enum AudioError: LocalizedError {
+        case micDenied
+        var errorDescription: String? {
+            "Microphone access is off. Turn it on in Settings → Privacy & Security → Microphone → Library Sweep."
+        }
+    }
+
+    /// Ask for the microphone explicitly. Without permission the engine still runs but
+    /// records silence, so the agent "can't hear" the user with no error anywhere.
+    static func requestPermission() async -> Bool {
+        await AVAudioApplication.requestRecordPermission()
+    }
+
+    private var chunksSent = 0
+
     func start() throws {
         guard !running else { return }
+        guard AVAudioApplication.shared.recordPermission == .granted else { throw AudioError.micDenied }
         let session = AVAudioSession.sharedInstance()
         try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
         try session.setActive(true)
@@ -23,6 +39,7 @@ final class AudioIO {
         try? input.setVoiceProcessingEnabled(true)
         let inFormat = input.outputFormat(forBus: 0)
         converter = AVAudioConverter(from: inFormat, to: micFormat)
+        NSLog("LibrarySweep audio: input %@, converter %@", inFormat.description, converter == nil ? "FAILED" : "ok")
         input.installTap(onBus: 0, bufferSize: 2048, format: inFormat) { [weak self] buffer, _ in
             self?.forward(buffer, inRate: inFormat.sampleRate)
         }
@@ -76,7 +93,12 @@ final class AudioIO {
             status.pointee = .haveData
             return buffer
         }
+        if let error { NSLog("LibrarySweep audio: convert error %@", error) }
         guard error == nil, out.frameLength > 0, let samples = out.int16ChannelData else { return }
+        chunksSent += 1
+        if chunksSent == 1 || chunksSent % 100 == 0 {
+            NSLog("LibrarySweep audio: %d mic chunks sent (%d frames each)", chunksSent, Int(out.frameLength))
+        }
         onMicChunk?(Data(bytes: samples[0], count: Int(out.frameLength) * 2))
     }
 }

@@ -21,9 +21,11 @@ import base64
 import contextlib
 import json
 import logging
+import re
 import time
 from typing import Any, Optional
 
+import numpy as np
 from fastapi import WebSocket, WebSocketDisconnect
 from google.genai import errors, types
 
@@ -35,7 +37,18 @@ from .session import SweepSession
 
 log = logging.getLogger(__name__)
 
-USER_QUIET_S = 2.5        # wait this long after the user's last words before a notice
+SPEECH_RMS = 500.0        # PCM16 RMS above which a chunk is treated as speech, not room noise
+
+# Phone sweep 20261129-000203: the live model's output transcription contained its own
+# reasoning ("…thought\nThe user needs to confirm…*Awaiting user response...*").
+_THOUGHT = re.compile(r"\S?\bthought\b\s*\n.*", re.DOTALL | re.IGNORECASE)
+
+
+def strip_thoughts(text: str) -> str:
+    return _THOUGHT.sub("", text).strip()
+
+
+USER_QUIET_S = 2.5       # wait this long after the user's last words before a notice
 NOTICE_MAX_AGE_S = 8.0    # a notice older than this describes frames that are gone; drop it
 MAX_AUDIO_BYTES = 64_000
 MAX_FRAME_BYTES = 400_000
@@ -82,6 +95,7 @@ class LiveBridge:
         self._agent_speaking = False
         self._last_user_speech = 0.0
         self._deferred: Optional[tuple[str, float]] = None
+        self._last_audio_log = 0.0
 
     # ---- outbound to client -----------------------------------------------------------
     async def send(self, payload: dict) -> None:
@@ -156,9 +170,29 @@ class LiveBridge:
         if any(fc.name == "end_sweep" for fc in calls) and self.session.ended_at:
             await self.send({"type": "sweep_ended", "duration_s": self.session.duration_s})
 
+    # ---- media diagnostics ----------------------------------------------------------------
+    def _count_audio(self, pcm: bytes) -> None:
+        """Count mic audio and its loudness, so 'the agent can't hear me' can be told apart:
+        nothing arriving, silence arriving (mic blocked), or speech arriving but not heard.
+        Phone sweep 20261129-000203 had no user transcript at all."""
+        st = self.session.media_stats
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32)
+        rms = float(np.sqrt(np.mean(samples * samples))) if samples.size else 0.0
+        st["audio_chunks"] = st.get("audio_chunks", 0) + 1
+        st["audio_seconds"] = round(st.get("audio_seconds", 0.0) + samples.size / 16000, 2)
+        st["audio_max_rms"] = round(max(st.get("audio_max_rms", 0.0), rms), 1)
+        if rms >= SPEECH_RMS:
+            st["audio_loud_chunks"] = st.get("audio_loud_chunks", 0) + 1
+        now = time.monotonic()
+        if now - self._last_audio_log >= 10:
+            self._last_audio_log = now
+            log.info("sweep %s mic: %s", self.session.id, st)
+
     # ---- transcripts --------------------------------------------------------------------
     def _finalize(self, who: str) -> Optional[dict]:
         text = self._pending[who].strip()
+        if who == "agent":
+            text = strip_thoughts(text)
         self._pending[who] = ""
         if not text:
             return None
@@ -174,7 +208,10 @@ class LiveBridge:
             if kind == "audio":
                 data = base64.b64decode(msg.get("data", ""))
                 if 0 < len(data) <= MAX_AUDIO_BYTES and len(data) % 2 == 0:
+                    self._count_audio(data)
                     await self.live.send_realtime_input(audio=types.Blob(data=data, mime_type="audio/pcm;rate=16000"))
+                else:
+                    self.session.media_stats["audio_rejected"] = self.session.media_stats.get("audio_rejected", 0) + 1
             elif kind == "frame":
                 data = base64.b64decode(msg.get("data", ""))
                 if 0 < len(data) <= MAX_FRAME_BYTES and data.startswith(b"\xff\xd8\xff"):
