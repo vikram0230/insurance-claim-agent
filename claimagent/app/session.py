@@ -176,6 +176,11 @@ class SweepSession:
 
     # ---- tool handlers (called by the live model) ---------------------------------------
     def log_shelf(self, label: str, description: str = "", book_estimate: Optional[int] = None) -> dict:
+        if self.ended_at:
+            # Final phone sweep: after Finish the agent kept asking for re-captures and said
+            # "we'll be all set". Capture tools refuse once the sweep has ended.
+            return {"ok": False, "error": "The sweep has ended. Do not ask for more capture; the packet is "
+                                          "built from the frames already saved."}
         label = label.strip().upper()[:16]
         if not label:
             return {"ok": False, "error": "shelf label is required, e.g. A1"}
@@ -192,6 +197,11 @@ class SweepSession:
         return {"ok": True, "current_shelf": label, "shelves_logged": sorted(self.shelves)}
 
     def request_recapture(self, label: str, reason: str) -> dict:
+        if self.ended_at:
+            # Final phone sweep: after Finish the agent kept asking for re-captures and said
+            # "we'll be all set". Capture tools refuse once the sweep has ended.
+            return {"ok": False, "error": "The sweep has ended. Do not ask for more capture; the packet is "
+                                          "built from the frames already saved."}
         label = label.strip().upper()[:16]
         shelf = self.shelves.get(label)
         if shelf is None:

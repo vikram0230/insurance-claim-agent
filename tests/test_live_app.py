@@ -170,26 +170,41 @@ def _err(code, message="x"):
     return (errors.ClientError if code < 500 else errors.ServerError)(code, {"error": {"code": code, "message": message}})
 
 
-def test_fallback_skips_overloaded_model_then_exhausted_key():
+def test_fallback_prefers_best_model_on_every_key_and_tracks_quota_per_model():
     llm.reset_exhausted()
     calls = []
+    daily = "Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel"
 
     async def call(client, model):
         key = next(k for k, c in llm._clients.items() if c is client)
         calls.append((key, model))
-        if key == "k1" and model == "m1":
-            raise _err(503)
-        if key == "k1" and model == "m2":
-            raise _err(429, "Quota exceeded for metric GenerateRequestsPerDayPerProjectPerModel")
+        if model == "m1" and key in ("k1", "k2"):
+            raise _err(429, daily)          # m1's daily quota spent on k1 and k2
         return f"{key}:{model}"
 
-    res = asyncio.run(llm.with_fallback(["m1", "m2"], call, keys=["k1", "k2"]))
-    assert res.value == "k2:m1" and res.key == "GOOGLE_API_KEY2"
-    assert [a.outcome.split()[0] for a in res.attempts] == ["model_unavailable", "key_exhausted", "ok"]
-    # k1 is now remembered as exhausted
-    res2 = asyncio.run(llm.with_fallback(["m1"], call, keys=["k1", "k2"]))
-    assert res2.attempts[0].outcome.startswith("skipped")
+    res = asyncio.run(llm.with_fallback(["m1", "m2"], call, keys=["k1", "k2", "k3"]))
+    assert res.value == "k3:m1" and res.key == "GOOGLE_API_KEY3"      # best model on the third key
+    assert calls == [("k1", "m1"), ("k2", "m1"), ("k3", "m1")]
+    # k1 is still usable for m2: only (k1, m1) is spent, not the whole key
+    calls.clear()
+    res2 = asyncio.run(llm.with_fallback(["m2"], call, keys=["k1", "k2", "k3"]))
+    assert res2.value == "k1:m2" and calls == [("k1", "m2")]
+    # a later m1 call skips the spent pairs without calling them
+    calls.clear()
+    res3 = asyncio.run(llm.with_fallback(["m1"], call, keys=["k1", "k2", "k3"]))
+    assert calls == [("k3", "m1")] and [a.outcome.split(":")[0] for a in res3.attempts][:2] == ["skipped", "skipped"]
     llm.reset_exhausted()
+
+
+def test_overloaded_model_falls_back_to_next_model():
+    llm.reset_exhausted()
+
+    async def call(client, model):
+        if model == "m1":
+            raise _err(503)
+        return model
+
+    assert asyncio.run(llm.with_fallback(["m1", "m2"], call, keys=["k1"])).value == "m2"
 
 
 def test_fallback_raises_on_bad_request():
@@ -337,7 +352,7 @@ def test_per_minute_rate_limit_waits_and_retries(monkeypatch):
 
     res = asyncio.run(llm.with_fallback(["m1"], call, keys=["k1"]))
     assert res.value == "ok" and slept == [llm.RATE_LIMIT_RETRY_S] and calls == ["m1", "m1"]
-    assert "k1" not in llm._exhausted_keys
+    assert not llm.is_exhausted("k1", "m1")
 
 
 def test_sweep_end_starts_pipeline_once_and_reads_back_code_summary(tmp_path, monkeypatch):
@@ -384,3 +399,15 @@ def test_sweep_end_starts_pipeline_once_and_reads_back_code_summary(tmp_path, mo
     assert "ready: 8 books found" in s.status()["packet_status"]
     assert any(m["type"] == "packet_ready" and m["report_url"].endswith("/report.html") for m in bridge.sent)
     assert bridge.notes and "8 books found, 7 identified" in bridge.notes[-1][0] and bridge.notes[-1][1]
+
+
+def test_second_leak_form_is_stripped_and_capture_stops_after_end():
+    from claimagent.app.live import strip_thoughts
+    leaked = ("Hello! To start, are your settings set to US and USD?---\n*The assistant speaks in a friendly tone.*\n\n"
+              "Hello! To start, are your settings set to US and")
+    assert strip_thoughts(leaked) == "Hello! To start, are your settings set to US and USD?"
+    s = SweepSession.new("US", "USD")
+    s.log_shelf("A1")
+    s.end(force=True)
+    assert not s.request_recapture("A1", "blur")["ok"]
+    assert not s.log_shelf("A2")["ok"]

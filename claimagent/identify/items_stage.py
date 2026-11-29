@@ -34,6 +34,7 @@ async def run_items(store: KeyframeStore, sweep_id: str, sem: asyncio.Semaphore 
             try:
                 items, meta = await detect_items(sd, rec)
                 done[ref] = {"meta": meta, "items": [i.model_dump() for i in items]}
+                save(sd / "identify", "item_detections.json", list(done.values()))   # per-frame progress
             except Exception as exc:
                 failures.append(f"{ref}: {type(exc).__name__}: {exc!s:.150}")
 

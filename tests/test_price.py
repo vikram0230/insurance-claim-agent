@@ -108,3 +108,27 @@ def test_item_pricing_branded_range_unpriced_and_art():
     assert none.status == "unpriced" and none.low is None
     art = price_item({"category": "framed_art", "description": "framed picture", "brand_model": ""}, "US", "USD", lamps, FakeFX(), [])
     assert art.status == "needs_appraisal" and art.low is None
+
+
+def test_foreign_edition_sellers_rejected():
+    t, a = "Thinking, Fast and Slow", "Daniel Kahneman"
+    assert not offer_matches(offer("Thinking, Fast and Slow by Daniel Kahneman", 54.77, "Online Persian Store"), t, a)[0]
+    assert not offer_matches(offer("Sapiens: A Brief History of Humankind", 9.0, "Raniim’s Library - مكتبة رَنيّم"),
+                             "Sapiens: A Brief History of Humankind", "Yuval Noah Harari")[0]
+    assert offer_matches(offer("Thinking, Fast and Slow by Daniel Kahneman", 18.0, "Barnes & Noble"), t, a)[0]
+
+
+def test_single_new_offer_is_not_a_replacement_price():
+    t, a = "Ikigai: The Japanese Secret to a Long and Happy Life", "Héctor García"
+    p = price_book(t, a, "US", "USD", FakeSerp({"US": [offer("Ikigai", 2.68, "Walmart")]}), FakeFX())
+    assert p.replacement.amount is None
+
+
+def test_marketplace_new_listings_do_not_set_replacement_cost():
+    t, a = "Sapiens: A Brief History of Humankind", "Yuval Noah Harari"
+    offers = [offer("Sapiens: a Brief History of Humankind", 4.0, "Whatnot"),
+              offer("Sapiens. A Brief History of Humankind - Yuval Noah Harari", 9.99, "eBay"),
+              offer("Sapiens : A Brief History of Humankind", 21.99, "Barnes & Noble"),
+              offer("Sapiens : A Brief History of Humankind", 23.15, "Adhyayan Books")]
+    p = price_book(t, a, "US", "USD", FakeSerp({"US": offers}), FakeFX())
+    assert p.replacement.amount == 22.57 or 21.99 <= p.replacement.amount <= 23.15

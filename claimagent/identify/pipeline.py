@@ -89,12 +89,20 @@ async def run(sweep_id: str, n_frames: int = 6, reuse: bool = False, sem: asynci
         # Concurrency is a setting: 1 on the free tier (bursts get 429s), higher with a paid key.
         sem = sem or asyncio.Semaphore(1)
 
+        prior = {d.frame_ref: d for d in load_detections(out / "detections.json")} if (out / "detections.json").exists() else {}
+        done: dict[str, DetectionResult] = {k: v for k, v in prior.items() if v.books or v.model}
+
         async def one(r):
+            if r.frame_ref in done:                      # finished in an earlier, interrupted run
+                return done[r.frame_ref]
             async with sem:
                 try:
-                    return await detect_spines(sweep_dir, r)
+                    res = await detect_spines(sweep_dir, r)
                 except Exception as exc:
-                    return DetectionResult(r.frame_ref, "", "", 0.0, [], attempts=[f"failed: {exc!s:.200}"])
+                    res = DetectionResult(r.frame_ref, "", "", 0.0, [], attempts=[f"failed: {exc!s:.200}"])
+            done[r.frame_ref] = res
+            save_detections(out, list(done.values()))   # progress is visible and survives restarts
+            return res
 
         results = list(await asyncio.gather(*(one(r) for r in selected)))
         timings["detect_s"] = round(time.monotonic() - t1, 2)

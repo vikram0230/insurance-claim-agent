@@ -115,6 +115,12 @@ OK_EDITION_WORDS = {"english", "revised", "anniversary", "international", "paper
 # Outside ASCII + Latin-1 letters (e.g. Hungarian "Fűzött", Cyrillic, Devanagari, CJK).
 NON_LATIN = re.compile(r"[^\x00-\x7FÀ-ÿ‘-‟–—]")
 # Function words that mark a non-English edition title ("Sapiens. de Animales a Dioses").
+# Sellers of other-language editions whose listing titles look English (final phone sweep
+# 20261129-035600: "Online Persian Store" $54.77, "Raniim's Library - مكتبة رَنيّم" $9.00,
+# diamondbooks.in $2.68 for Ikigai).
+FOREIGN_SELLER = re.compile(r"persian|armenian|arabic|hebrew|farsi|kannada|hindi|tamil|telugu|marathi|gujarati|bengali|"
+                            r"urdu|korean|japanese|chinese|russian|turkish|spanish|libros|librer|livraria|buscalibre|"
+                            r"diamondbooks|pashoshim", re.IGNORECASE)
 FOREIGN_WORDS = {"de", "la", "el", "los", "las", "del", "y", "und", "der", "die", "das", "le", "les", "des", "du",
                  "une", "un", "para", "por", "con", "uma", "um", "och", "het", "een", "di", "il", "per", "zu", "mit"}
 
@@ -134,6 +140,8 @@ def offer_matches(offer: Offer, title: str, author: str = "") -> tuple[bool, str
     """
     if REJECT_SOURCES.search(offer.source):
         return False, f"non-physical seller {offer.source}"
+    if NON_LATIN.search(offer.source) or FOREIGN_SELLER.search(offer.source):
+        return False, f"foreign-language bookseller {offer.source}"
     m = REJECT_WORDS.search(offer.title)
     if m:
         return False, f"rejected word '{m.group(0)}'"

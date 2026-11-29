@@ -12,6 +12,7 @@ Prices never come from a language model.
 
 from __future__ import annotations
 
+import re
 from dataclasses import asdict, dataclass, field
 from typing import Optional
 
@@ -52,6 +53,11 @@ class BookPrice:
 
 
 MIN_OFFERS = 2
+# Replacement cost = buying a new copy from a retailer. Marketplace/auction listings marked
+# "new" (Whatnot $4.00, eBay $9.99 for Sapiens in the final phone sweep) are not that; they
+# still count towards used value.
+MARKETPLACE = re.compile(r"ebay|whatnot|mercari|poshmark|facebook|offerup|depop|biblio|abebooks|alibris|"
+                         r"thriftbooks|half price|pangobooks|amazon\.\w+ ?- ?seller|seller", re.IGNORECASE)
 
 
 def queries_for(title: str, author: str) -> list[str]:
@@ -113,11 +119,13 @@ def price_book(title: str, author: str, country: str, currency: str, serp: Serp,
             ok = _accepted(offers, title, author, cur, result)
             seen = {(o.source, o.price, o.title) for o in new + used}
             ok = [o for o in ok if (o.source, o.price, o.title) not in seen]
-            new += [o for o in ok if not o.used]
+            new += [o for o in ok if not o.used and not MARKETPLACE.search(o.source)]
             used += [o for o in ok if o.used]
             if len(new) >= MIN_OFFERS:
                 break
-        if new_pts is None and new:
+        # A replacement price needs at least two matching new offers: a single listing set
+        # Ikigai at $2.68 in the final phone sweep.
+        if new_pts is None and len(new) >= MIN_OFFERS:
             new_pts = _point(new, currency, fx)
             if i:
                 result.notes.append(f"no matching new offer in {country}; replacement converted from {mkt}")

@@ -31,6 +31,15 @@
 - **The agent claimed "packet drafted" after a failure** (seen in the reference app and in our first sweep). Progress now comes only from code-owned state, and `end_sweep` refuses while there are coverage gaps or unless the user's own words say "done".
 - **Book prices:** six rounds of offer-filter fixes from real bad offers (foreign editions, same-title different books, audiobook apps, collector copies at £458–£1,145, junk query results).
 
+## 4. A failed stage reported as zero (final sweep)
+- **What happened:** in the final end-to-end sweep, all 8 item frames failed. The packet and the spoken read-back said "0 other items", as if the room were empty.
+- **Root cause:** free-tier daily quotas are per key and per model. After `gemini-3.8-flash` was spent on keys 1 and 2, the fallback treated the whole key as spent and never tried `gemini-3.5-flash` on key 2. Separately, a stage failure was not surfaced in the packet.
+- **Fix:** quotas are tracked per (key, model); the best model is tried on every key before falling back (4 vision models, 3 keys); detections are saved per frame so a re-run completes only the missing frames; a failed stage adds a review entry and changes the read-back to "incomplete".
+- **Measured:** a re-run completed all 8 frames (key 3, `gemini-3.5-flash`, 7–83 s each). Items went from 0/24 to 21/24.
+
+## Price stability (final sweep)
+The same shelf priced differently on a second sweep, because slightly different catalogue titles produced different queries and new offers. Foreign-edition booksellers with English-looking titles ("Online Persian Store" $54.77, an Arabic-script bookshop $9.00, diamondbooks.in $2.68) and marketplace "new" listings (Whatnot $4.00) got through. Fixed: such sellers are rejected; replacement cost needs ≥2 retail offers (marketplaces count for used value only). Price error went from 36.4% to 16.8%. Sapiens new is still −46%: the only retail offers returned were $5.99 and $17.95. Left as found rather than tuned further.
+
 ## Cost and latency per sweep (sweep 20261129-002307; free-tier API keys)
 
 | Stage | Measured | Usage |
@@ -43,7 +52,7 @@
 | Packet + report | < 1 s | — |
 
 - **Estimated cost:** vision ≈ $0.10 (at $1.50 / $9.00 per M tokens for Gemini 3.5 Flash, third-party listed price, unverified on Google's page) + SerpAPI ≈ $0.45 (Developer plan, $0.015/search) ≈ **$0.55 per sweep**, excluding Live audio.
-- **Time to packet:** **not met on the free tier** (≈19 min, dominated by vision latency). Calls are independent and `VISION_CONCURRENCY` runs them in parallel on a paid key; time to packet on a paid key has **not been measured**.
+- **Time to packet:** final live sweep **597.7 s** (all item frames had failed on quota; the re-run took 299.5 s). **Not met on the free tier** (≈19 min, dominated by vision latency). Calls are independent and `VISION_CONCURRENCY` runs them in parallel on a paid key; time to packet on a paid key has **not been measured**.
 
 ## With two more weeks
 - Measure time to packet on a paid key, and start spine reading **during** the sweep as shelves are logged.

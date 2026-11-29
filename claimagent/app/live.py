@@ -30,7 +30,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from google.genai import errors, types
 
 from claimagent.config import google_api_keys, settings
-from claimagent.llm import _exhausted_keys, _key_label, client_for
+from claimagent.llm import _key_label, client_for, is_exhausted, mark_exhausted
 
 from .prompts import TOOL_SCHEDULING, live_config
 from .session import SweepSession
@@ -54,8 +54,16 @@ def said_done(text: str) -> bool:
     return bool(t) and not t.endswith("?") and bool(_DONE.search(t))
 
 
+# Final phone sweep 20261129-035600: a second leak form, a markdown separator followed by a
+# stage direction ("---\n*The assistant speaks in a friendly tone.*\n<greeting repeated>").
+_SEPARATOR_LEAK = re.compile(r"\s*\n?\s*-{3,}\s*\n.*", re.DOTALL)
+_STAGE_DIRECTION = re.compile(r"\*[^*\n]{3,120}\*")
+
+
 def strip_thoughts(text: str) -> str:
-    return _THOUGHT.sub("", text).strip()
+    text = _THOUGHT.sub("", text)
+    text = _SEPARATOR_LEAK.sub("", text)
+    return _STAGE_DIRECTION.sub("", text).strip()
 
 
 END_CONFIRM_WINDOW_S = 30.0  # the user must have spoken this recently for the agent to end the sweep
@@ -73,10 +81,10 @@ class LiveUnavailable(RuntimeError):
 async def open_live(stack: contextlib.AsyncExitStack, config: types.LiveConnectConfig):
     """Connect to the first (key, model) that accepts a Live session. Returns (session, key_label, model, attempts)."""
     attempts = []
-    for ki, key in enumerate(google_api_keys()):
-        if key in _exhausted_keys:
-            continue
-        for model in settings.live_models:
+    for model in settings.live_models:                 # best model first, on every key
+        for ki, key in enumerate(google_api_keys()):
+            if is_exhausted(key, model):
+                continue
             try:
                 live = await stack.enter_async_context(client_for(key).aio.live.connect(model=model, config=config))
                 attempts.append(f"{_key_label(ki)}/{model}: ok")
@@ -84,8 +92,7 @@ async def open_live(stack: contextlib.AsyncExitStack, config: types.LiveConnectC
             except errors.APIError as exc:
                 attempts.append(f"{_key_label(ki)}/{model}: {getattr(exc, 'code', '?')}")
                 if getattr(exc, "code", None) == 429:
-                    _exhausted_keys.add(key)
-                    break
+                    mark_exhausted(key, model)          # this model on this key only
             except Exception as exc:  # websocket handshake errors carry no APIError code
                 attempts.append(f"{_key_label(ki)}/{model}: {type(exc).__name__}: {str(exc)[:120]}")
     raise LiveUnavailable("; ".join(attempts) or "no GOOGLE_API_KEY configured")
@@ -273,7 +280,8 @@ class LiveBridge:
                 await self.push_state()
                 await self.send({"type": "sweep_ended", "duration_s": self.session.duration_s})
                 gaps = result.get("gaps_at_end") or []
-                await self.notify("The user pressed Finish, so the sweep has ended. Say in one sentence that the "
+                await self.notify("The user pressed Finish, so the sweep has ended. Do not ask for any more capture. "
+                                  "Say in one sentence that the "
                                   "packet is now being built from the saved frames."
                                   + (f" Mention briefly that these were not captured: {'; '.join(gaps)}." if gaps else ""),
                                   urgent=True)

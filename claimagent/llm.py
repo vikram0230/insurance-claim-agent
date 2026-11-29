@@ -25,7 +25,7 @@ log = logging.getLogger(__name__)
 T = TypeVar("T")
 
 _clients: dict[str, genai.Client] = {}
-_exhausted_keys: set[str] = set()
+_exhausted: set[tuple[str, str]] = set()   # (key, model) pairs whose daily quota is spent
 
 
 API_VERSION = "v1beta"  # google-genai 3.x defaults to v1, where the Live models return 404
@@ -79,18 +79,31 @@ def _classify(exc: Exception) -> str:
     return "fatal"
 
 
+def is_exhausted(key: str, model: str) -> bool:
+    return (key, model) in _exhausted
+
+
+def mark_exhausted(key: str, model: str) -> None:
+    _exhausted.add((key, model))
+
+
 async def with_fallback(models: list[str], call: Callable[[genai.Client, str], Awaitable[T]],
                         keys: list[str] | None = None) -> FallbackResult:
+    """Best model first, on every key, before falling back to the next model.
+
+    Free-tier quotas are per (key, model): a spent daily quota for gemini-3.8-flash on one
+    key says nothing about gemini-3.5-flash on that key, or about 3.8-flash on another
+    key. (Earlier code marked the whole key spent and skipped its other models.)"""
     keys = keys if keys is not None else google_api_keys()
     if not keys:
         raise NoModelAvailable([Attempt("(none)", "-", "no GOOGLE_API_KEY configured")])
     attempts: list[Attempt] = []
-    for ki, key in enumerate(keys):
-        label = _key_label(ki)
-        if key in _exhausted_keys:
-            attempts.append(Attempt(label, "-", "skipped: quota exhausted earlier"))
-            continue
-        for model in models:
+    for model in models:
+        for ki, key in enumerate(keys):
+            label = _key_label(ki)
+            if is_exhausted(key, model):
+                attempts.append(Attempt(label, model, "skipped: daily quota spent earlier"))
+                continue
             for retry in range(2):
                 try:
                     value = await call(client_for(key), model)
@@ -105,14 +118,11 @@ async def with_fallback(models: list[str], call: Callable[[genai.Client, str], A
                     if kind == "rate_limited" and retry == 0:
                         await asyncio.sleep(RATE_LIMIT_RETRY_S)
                         continue
+                    if kind == "key_exhausted":
+                        mark_exhausted(key, model)
                     break
-            else:
-                continue
-            if attempts[-1].outcome.startswith("key_exhausted"):
-                _exhausted_keys.add(key)
-                break  # next key
     raise NoModelAvailable(attempts)
 
 
 def reset_exhausted() -> None:
-    _exhausted_keys.clear()
+    _exhausted.clear()

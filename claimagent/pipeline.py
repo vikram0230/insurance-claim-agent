@@ -72,6 +72,22 @@ async def run_all(sweep_id: str, reuse: bool = False) -> dict:
 
     t = time.monotonic()
     packet = build_packet(sd)
+    # A failed stage is incomplete, not zero: final phone sweep 20261129-035600 had all item
+    # frames fail on spent quotas and the packet and read-back said "0 other items".
+    from claimagent.packet.schema import ReviewEntry
+    failed_items = items_info["failures"]
+    if failed_items:
+        packet.items_incomplete = True
+        packet.review_queue.append(ReviewEntry(
+            ref_id="sweep", reason=f"Non-book item detection failed for {len(failed_items)} of "
+                                   f"{len(items_info['frames_read'])} frames (model quota or availability); the item list "
+                                   f"and item totals are INCOMPLETE. Re-run the pipeline to complete them."))
+    failed_books = [c for c in books_info["vision_calls"] if not c["model"]]
+    if failed_books:
+        packet.books_incomplete = True
+        packet.review_queue.append(ReviewEntry(
+            ref_id="sweep", reason=f"Spine reading failed for {len(failed_books)} of {len(books_info['vision_calls'])} "
+                                   f"frames; books on those frames may be missing. Re-run the pipeline to complete them."))
     stages["packet_s"] = round(time.monotonic() - t, 3)
     stages["total_s"] = round(time.monotonic() - t_all, 2)
 
@@ -105,8 +121,14 @@ def summary_for_voice(packet) -> str:
     if t.books_unidentified:
         parts.append(f"{t.books_unidentified} could not be read and are listed for review")
     parts.append(f"books replacement cost {t.books_replacement_cost:.0f} {cur}, used value {t.books_used_value:.0f} {cur}")
-    parts.append(f"{len(packet.items)} other items, replacement {t.items_replacement_cost_low:.0f} to "
-                 f"{t.items_replacement_cost_high:.0f} {cur}")
+    if getattr(packet, "items_incomplete", False):
+        parts.append(f"the list of other items is incomplete because item detection failed on some frames, "
+                     f"so it has been sent for review ({len(packet.items)} items so far)")
+    else:
+        parts.append(f"{len(packet.items)} other items, replacement {t.items_replacement_cost_low:.0f} to "
+                     f"{t.items_replacement_cost_high:.0f} {cur}")
+    if getattr(packet, "books_incomplete", False):
+        parts.append("some shelf frames could not be read, so the book list may be incomplete")
     if r.floor_area_m2:
         parts.append(f"room floor {r.floor_area_m2:.1f} square metres, walls {r.wall_area_m2:.1f} square metres")
     parts.append(f"{t.excluded_from_totals} lines excluded from totals and {len(packet.review_queue)} items for review")

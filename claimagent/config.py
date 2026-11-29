@@ -44,7 +44,7 @@ class Settings:
     live_models: list[str] = field(default_factory=lambda: _list(
         "GEMINI_LIVE_MODEL", ["gemini-3.8-live", "gemini-3.1-flash-live-preview"]))
     vision_models: list[str] = field(default_factory=lambda: _list(
-        "GEMINI_VISION_MODEL", ["gemini-3.8-flash", "gemini-3.5-flash"]))
+        "GEMINI_VISION_MODEL", ["gemini-3.8-flash", "gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-3.1-flash-lite"]))
     voice: str = field(default_factory=lambda: os.getenv("GEMINI_VOICE", "Kore"))
     sweeps_dir: Path = field(default_factory=lambda: Path(os.getenv("SWEEPS_DIR", str(ROOT / "data" / "sweeps"))))
     appraisal_threshold: float = field(default_factory=lambda: float(os.getenv("APPRAISAL_THRESHOLD", "250")))
