@@ -20,8 +20,19 @@ struct SweepAPI {
         }
     }
 
+    /// Cheap GET of the server's front page. The first local-network request is what makes
+    /// iOS show the Local Network permission prompt, so the app calls this on launch.
+    func ping() async throws {
+        var req = URLRequest(url: base)
+        req.timeoutInterval = 6
+        let (_, resp) = try await URLSession.shared.data(for: req)
+        let code = (resp as? HTTPURLResponse)?.statusCode ?? 0
+        guard (200..<300).contains(code) else { throw APIError.http(code, "server page") }
+    }
+
     func startSweep(device: String) async throws -> String {
         var req = URLRequest(url: base.appendingPathComponent("api/sweeps"))
+        req.timeoutInterval = 8
         req.httpMethod = "POST"
         req.setValue("application/json", forHTTPHeaderField: "Content-Type")
         req.httpBody = try JSONSerialization.data(withJSONObject: ["device": device])

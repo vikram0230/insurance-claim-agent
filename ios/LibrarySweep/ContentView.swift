@@ -31,11 +31,17 @@ struct SetupView: View {
             Text("Walk the room once. Start at the left end of the first bookcase, go shelf by shelf from the top, then pan once around the walls and floor. The agent will guide you.")
                 .foregroundStyle(.secondary)
             Text("Server").font(.headline)
-            TextField("http://192.168.1.10:8000", text: $model.serverURL)
+            TextField("http://<your-mac-ip>:8000", text: $model.serverURL)
                 .textFieldStyle(.roundedBorder)
                 .keyboardType(.URL)
                 .textInputAutocapitalization(.never)
                 .autocorrectionDisabled()
+                .onSubmit { Task { await model.checkServer() } }
+            HStack {
+                Text(model.serverCheck).font(.footnote).foregroundStyle(.secondary)
+                Spacer()
+                Button("Check") { Task { await model.checkServer() } }.font(.footnote)
+            }
             if !model.supported {
                 Label("This device can't run RoomPlan. Use an iPhone or iPad with LiDAR.", systemImage: "exclamationmark.triangle")
                     .foregroundStyle(.orange)
@@ -55,6 +61,7 @@ struct SetupView: View {
             Spacer()
         }
         .padding()
+        .task { await model.checkServer() }
     }
 }
 

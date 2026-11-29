@@ -12,7 +12,11 @@
 /* End PBXFileReference section */
 
 /* Begin PBXFileSystemSynchronizedRootGroup section */
-		AA0000000000000000000002 /* LibrarySweep */ = {isa = PBXFileSystemSynchronizedRootGroup; path = LibrarySweep; sourceTree = "<group>"; };
+		AA0000000000000000000002 /* LibrarySweep */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = LibrarySweep;
+			sourceTree = "<group>";
+		};
 /* End PBXFileSystemSynchronizedRootGroup section */
 
 /* Begin PBXFrameworksBuildPhase section */
@@ -162,7 +166,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = D249342H4Z;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "LibrarySweep-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Library Sweep";
@@ -189,7 +193,7 @@
 			buildSettings = {
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
-				DEVELOPMENT_TEAM = "";
+				DEVELOPMENT_TEAM = D249342H4Z;
 				GENERATE_INFOPLIST_FILE = YES;
 				INFOPLIST_FILE = "LibrarySweep-Info.plist";
 				INFOPLIST_KEY_CFBundleDisplayName = "Library Sweep";

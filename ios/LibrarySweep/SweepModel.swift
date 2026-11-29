@@ -10,7 +10,7 @@ final class SweepModel: ObservableObject {
     enum Phase: Equatable { case setup, live, finishing, done, failed(String) }
 
     @Published var phase: Phase = .setup
-    @Published var serverURL: String = UserDefaults.standard.string(forKey: "serverURL") ?? "http://192.168.1.10:8000"
+    @Published var serverURL: String = UserDefaults.standard.string(forKey: "serverURL") ?? ""
     @Published var sweepID = ""
     @Published var liveModel = ""
     @Published var agentLine = ""
@@ -33,19 +33,50 @@ final class SweepModel: ObservableObject {
 
     var supported: Bool { CaptureController.isSupported }
 
-    func start() async {
+    @Published var serverCheck = ""
+
+    private func baseURL() -> URL? {
         let trimmed = serverURL.trimmingCharacters(in: .whitespaces)
-        guard let base = URL(string: trimmed), base.scheme?.hasPrefix("http") == true else {
-            phase = .failed("Enter the server address, e.g. http://192.168.1.10:8000")
+        guard let base = URL(string: trimmed), base.scheme?.hasPrefix("http") == true, base.host != nil else { return nil }
+        return base
+    }
+
+    /// Reach the server once. Also triggers the iOS Local Network permission prompt.
+    func checkServer() async {
+        guard let base = baseURL() else { serverCheck = "Enter an address like http://10.0.0.16:8000"; return }
+        serverCheck = "Checking \(base.host ?? "")…"
+        do {
+            try await SweepAPI(base: base).ping()
+            serverCheck = "Server reachable ✓"
+        } catch {
+            NSLog("LibrarySweep: server check failed: %@", String(describing: error))
+            serverCheck = "Can't reach the server: \(Self.explain(error))"
+        }
+    }
+
+    static func explain(_ error: Error) -> String {
+        let ns = error as NSError
+        var text = "\(ns.localizedDescription) (\(ns.domain) \(ns.code))"
+        if ns.domain == NSURLErrorDomain, [NSURLErrorTimedOut, NSURLErrorCannotConnectToHost, NSURLErrorNotConnectedToInternet].contains(ns.code) {
+            text += ". Check the phone is on the same Wi-Fi as the Mac and that Settings → Privacy & Security → Local Network → Library Sweep is on."
+        }
+        if let path = ns.userInfo["_NSURLErrorNWPathKey"] { text += " [path: \(path)]" }
+        return text
+    }
+
+    func start() async {
+        guard let base = baseURL() else {
+            phase = .failed("Enter the server address, e.g. http://10.0.0.16:8000")
             return
         }
-        UserDefaults.standard.set(trimmed, forKey: "serverURL")
+        UserDefaults.standard.set(base.absoluteString, forKey: "serverURL")
         let api = SweepAPI(base: base)
         self.api = api
         do {
             sweepID = try await api.startSweep(device: "\(UIDevice.current.model) iOS \(UIDevice.current.systemVersion)")
         } catch {
-            phase = .failed("Could not reach the server: \(error.localizedDescription)")
+            NSLog("LibrarySweep: start failed: %@", String(describing: error))
+            phase = .failed("Could not reach the server: \(Self.explain(error))")
             return
         }
         wireCapture()
