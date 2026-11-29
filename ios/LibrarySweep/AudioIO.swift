@@ -48,11 +48,59 @@ final class AudioIO {
         try engine.start()
         player.play()
         running = true
+        NSLog("LibrarySweep audio: engine running=%d, route out=%@", engine.isRunning ? 1 : 0,
+              session.currentRoute.outputs.map(\.portType.rawValue).joined(separator: ","))
+        observeAudioEvents()
+        healthTimer = Timer.scheduledTimer(withTimeInterval: 5, repeats: true) { [weak self] _ in
+            guard let self, self.running else { return }
+            NSLog("LibrarySweep audio: health engine=%d player=%d taps=%d chunks=%d",
+                  self.engine.isRunning ? 1 : 0, self.player.isPlaying ? 1 : 0, self.tapCalls, self.chunksSent)
+            if !self.engine.isRunning { self.restartEngine(reason: "found stopped") }
+        }
+    }
+
+    private var observers: [NSObjectProtocol] = []
+    private var healthTimer: Timer?
+
+    /// Phone sweeps 20261129-000203/000822: the engine started but neither mic nor speaker
+    /// worked. iOS stops an AVAudioEngine silently on a configuration change (route or
+    /// category change, e.g. when the camera session starts) or an interruption. Log both
+    /// and restart the engine so audio recovers mid-sweep.
+    private func observeAudioEvents() {
+        let nc = NotificationCenter.default
+        observers.append(nc.addObserver(forName: .AVAudioEngineConfigurationChange, object: engine, queue: .main) { [weak self] _ in
+            self?.restartEngine(reason: "configuration change")
+        })
+        observers.append(nc.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] note in
+            let type = (note.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt).flatMap(AVAudioSession.InterruptionType.init)
+            NSLog("LibrarySweep audio: interruption %@", type == .began ? "began" : "ended")
+            if type == .ended { self?.restartEngine(reason: "interruption ended") }
+        })
+        observers.append(nc.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { note in
+            let reason = (note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt) ?? 0
+            NSLog("LibrarySweep audio: route change reason %d", Int(reason))
+        })
+    }
+
+    private func restartEngine(reason: String) {
+        guard running else { return }
+        NSLog("LibrarySweep audio: restarting engine (%@)", reason)
+        do {
+            try AVAudioSession.sharedInstance().setActive(true)
+            if !engine.isRunning { try engine.start() }
+            if !player.isPlaying { player.play() }
+            NSLog("LibrarySweep audio: restarted, running=%d", engine.isRunning ? 1 : 0)
+        } catch {
+            NSLog("LibrarySweep audio: restart failed %@", String(describing: error))
+        }
     }
 
     func stop() {
         guard running else { return }
         running = false
+        healthTimer?.invalidate()
+        observers.forEach { NotificationCenter.default.removeObserver($0) }
+        observers.removeAll()
         engine.inputNode.removeTap(onBus: 0)
         player.stop()
         engine.stop()
