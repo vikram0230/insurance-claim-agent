@@ -15,7 +15,9 @@ from typing import Literal, Optional
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 BookStatus = Literal["identified", "unidentified", "needs_appraisal"]
-ItemStatus = Literal["priced", "range", "needs_appraisal"]
+# "unpriced" is an addition to the brief's enum: an item was found but no matching offer
+# exists. It carries no amount, is excluded from totals and goes to the review queue.
+ItemStatus = Literal["priced", "range", "needs_appraisal", "unpriced"]
 
 
 class _Model(BaseModel):
