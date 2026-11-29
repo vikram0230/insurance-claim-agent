@@ -17,7 +17,9 @@ from .items import (ItemDetection, detect_items, fuse_items, item_record, merge_
 from .pipeline import _backfill_center_depth
 
 
-async def run_items(store: KeyframeStore, sweep_id: str, sem: asyncio.Semaphore | None = None) -> dict:
+async def run_items(store: KeyframeStore, sweep_id: str, sem: asyncio.Semaphore | None = None,
+                    from_cache_only: bool = False) -> dict:
+    """With ``from_cache_only`` (combined vision stage), fuse every frame already read and call no model."""
     sd = store.sweep_dir(sweep_id)
     recs = store.records(sweep_id)
     _backfill_center_depth(store, sweep_id, recs)
@@ -38,7 +40,10 @@ async def run_items(store: KeyframeStore, sweep_id: str, sem: asyncio.Semaphore 
             except Exception as exc:
                 failures.append(f"{ref}: {type(exc).__name__}: {exc!s:.150}")
 
-    await asyncio.gather(*(one(ref, r) for ref, r in sorted(selected.items()) if ref not in done))
+    if from_cache_only:
+        selected = {ref: by_ref[ref] for ref in done if ref in by_ref}
+    else:
+        await asyncio.gather(*(one(ref, r) for ref, r in sorted(selected.items()) if ref not in done))
     save(sd / "identify", "item_detections.json", list(done.values()))
 
     room_p = sd / "room_capture.json"

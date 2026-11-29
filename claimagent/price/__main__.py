@@ -20,6 +20,8 @@ import time
 
 from claimagent.config import settings
 
+from claimagent.cache import cache_path
+
 from .appraisal import book_flags
 from .books import price_book
 from .fx import FX
@@ -29,7 +31,7 @@ from .serp import Serp
 LOCALE_PROOF_BOOKS = 10
 
 
-def run(sweep_id: str, second_country: str, second_currency: str) -> dict:
+def run(sweep_id: str, second_country: str, second_currency: str, locale_proof: bool = True) -> dict:
     sd = settings.sweeps_dir / sweep_id
     out = sd / "price"
     out.mkdir(parents=True, exist_ok=True)
@@ -38,7 +40,7 @@ def run(sweep_id: str, second_country: str, second_currency: str) -> dict:
     books = json.loads((sd / "identify" / "books.json").read_text())
     items_path = sd / "identify" / "items.json"
     items = json.loads(items_path.read_text()) if items_path.exists() else []
-    serp, fx = Serp(out / "serp_cache.json"), FX(out / "fx_cache.json")
+    serp, fx = Serp(cache_path("serp")), FX(cache_path("fx"))   # shared across sweeps (7-day / 1-day freshness)
     t0 = time.monotonic()
 
     priced_books = []
@@ -60,7 +62,9 @@ def run(sweep_id: str, second_country: str, second_currency: str) -> dict:
 
     t2 = time.monotonic()
     proof = []
-    for b in [b for b in books if b["status"] == "identified"][:LOCALE_PROOF_BOOKS]:
+    # The second-country proof shows locale is a setting; it only needs running once (it is
+    # off in the automatic pipeline unless LOCALE_PROOF=1), saving 1-3 searches per book.
+    for b in [b for b in books if b["status"] == "identified"][:LOCALE_PROOF_BOOKS] if locale_proof else []:
         local = next(p for p in priced_books if p["id"] == b["id"])
         second = price_book(b["title"], b["author"], second_country, second_currency, serp, fx)
         proof.append({"id": b["id"], "title": b["title"],
@@ -75,8 +79,10 @@ def run(sweep_id: str, second_country: str, second_currency: str) -> dict:
     run_info = {"country": country, "currency": currency, "second_country": second_country,
                 "serp_searches": serp.calls, "serp_latency_s": round(serp.latency_s, 2),
                 "timings_s": {"books": round(t_books, 2), "items": round(t_items, 2), "locale_proof": round(t_proof, 2)}}
-    for name, obj in (("books.json", priced_books), ("items.json", priced_items),
-                      ("locale_proof.json", proof), ("run.json", run_info)):
+    outputs = [("books.json", priced_books), ("items.json", priced_items), ("run.json", run_info)]
+    if locale_proof:
+        outputs.append(("locale_proof.json", proof))
+    for name, obj in outputs:
         (out / name).write_text(json.dumps(obj, indent=2, ensure_ascii=False))
     return {"books": priced_books, "items": priced_items, "proof": proof, "run": run_info}
 
@@ -86,8 +92,9 @@ def main(argv: list[str] | None = None) -> None:
     ap.add_argument("sweep_id")
     ap.add_argument("--second-country", default=settings.second_country)
     ap.add_argument("--second-currency", default=settings.second_currency)
+    ap.add_argument("--no-locale-proof", action="store_true", help="skip pricing the books for the second country")
     a = ap.parse_args(argv)
-    r = run(a.sweep_id, a.second_country, a.second_currency)
+    r = run(a.sweep_id, a.second_country, a.second_currency, not a.no_locale_proof)
     for b in r["books"]:
         p = b["price"] or {}
         print(f"{b['id']} {(b['title'] or '(unidentified)')[:34]:<34} new={p.get('replacement', {}).get('amount')} "

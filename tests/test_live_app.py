@@ -420,3 +420,11 @@ def test_key_order_setting(monkeypatch):
     keys = config.google_api_keys()
     assert keys[:3] == ["ccc", "aaa", "bbb"]
     assert config.key_label("ccc") == "GOOGLE_API_KEY3"
+
+
+def test_done_said_recently_counts_even_if_a_question_followed():
+    s = SweepSession.new("US", "USD")
+    b = LiveBridge(ws=None, session=s, on_change=lambda x: {})
+    s.transcript += [{"t_s": s.t(), "speaker": "user", "text": "Okay, I'm done."},
+                     {"t_s": s.t(), "speaker": "user", "text": "Do you see everything now?"}]
+    assert b.run_tool("end_sweep", {"user_said_done": True, "force": True})["ended"]

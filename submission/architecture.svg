@@ -1,0 +1,188 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1240 870" width="1240" height="870" font-family="-apple-system, BlinkMacSystemFont, 'Segoe UI', Helvetica, Arial, sans-serif">
+  <defs>
+    <marker id="a" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M0,0 L10,5 L0,10 z" fill="#4b5563"/>
+    </marker>
+    <style>
+      .t  { font-size: 14px; font-weight: 600; fill: #111827; }
+      .d  { font-size: 11.5px; fill: #374151; }
+      .f  { font-size: 10.5px; fill: #6b7280; font-family: ui-monospace, Menlo, Consolas, monospace; }
+      .h  { font-size: 15px; font-weight: 700; fill: #111827; }
+      .l  { font-size: 11px; fill: #374151; }
+      .ln { stroke: #4b5563; stroke-width: 1.6; fill: none; }
+      .panel { fill: #f9fafb; stroke: #d1d5db; stroke-width: 1.2; }
+      .dev  { fill: #e6f5ec; stroke: #2e9a5b; stroke-width: 1.4; }
+      .code { fill: #e8f1fb; stroke: #3b7dd8; stroke-width: 1.4; }
+      .mdl  { fill: #efe9fc; stroke: #7c5cd6; stroke-width: 1.4; }
+      .api  { fill: #fff3e0; stroke: #d98a1b; stroke-width: 1.4; }
+    </style>
+  </defs>
+
+  <rect x="0" y="0" width="1240" height="870" fill="#ffffff"/>
+
+  <!-- Title and legend -->
+  <text x="20" y="36" font-size="21" font-weight="700" fill="#111827">Library Contents Claim Agent: system architecture</text>
+  <text x="20" y="58" class="l">One continuous sweep → live conversation during capture → background pipeline → claim_packet.json + report.html</text>
+  <g transform="translate(760,24)">
+    <rect x="0" y="0" width="14" height="14" rx="3" class="mdl"/><text x="20" y="11" class="l">Gemini model</text>
+    <rect x="110" y="0" width="14" height="14" rx="3" class="code"/><text x="130" y="11" class="l">Code (deterministic)</text>
+    <rect x="260" y="0" width="14" height="14" rx="3" class="dev"/><text x="280" y="11" class="l">Apple, on device</text>
+    <rect x="110" y="22" width="14" height="14" rx="3" class="api"/><text x="130" y="33" class="l">External data API</text>
+  </g>
+
+  <!-- Panels -->
+  <rect x="20" y="80" width="300" height="480" rx="10" class="panel"/>
+  <text x="36" y="104" class="h">iPhone app (Swift, LiDAR)</text>
+  <rect x="380" y="80" width="440" height="480" rx="10" class="panel"/>
+  <text x="396" y="104" class="h">Mac server (Python, FastAPI)</text>
+  <rect x="880" y="80" width="340" height="480" rx="10" class="panel"/>
+  <text x="896" y="104" class="h">Hosted services</text>
+
+  <!-- Phone boxes -->
+  <rect x="40" y="120" width="260" height="62" rx="7" class="dev"/>
+  <text x="52" y="144" class="t">Live stream</text>
+  <text x="52" y="166" class="d">mic + speaker, 1 fps video (640 px)</text>
+  <rect x="40" y="205" width="260" height="62" rx="7" class="dev"/>
+  <text x="52" y="229" class="t">Live inventory on screen</text>
+  <text x="52" y="251" class="d">shelves, items, coaching, Open report</text>
+  <rect x="40" y="290" width="260" height="62" rx="7" class="dev"/>
+  <text x="52" y="314" class="t">RoomPlan + ARKit session</text>
+  <text x="52" y="336" class="d">image · LiDAR depth · intrinsics · pose</text>
+  <rect x="40" y="375" width="260" height="62" rx="7" class="dev"/>
+  <text x="52" y="399" class="t">Face blur (Apple Vision)</text>
+  <text x="52" y="421" class="d">on device, before frames leave the phone</text>
+  <rect x="40" y="460" width="260" height="62" rx="7" class="dev"/>
+  <text x="52" y="484" class="t">Room export</text>
+  <text x="52" y="506" class="d">CapturedRoom JSON: walls, floor, openings</text>
+
+  <!-- Server boxes -->
+  <rect x="400" y="120" width="400" height="62" rx="7" class="code"/>
+  <text x="412" y="144" class="t">Live bridge (WebSocket)</text>
+  <text x="412" y="166" class="d">relays audio and frames, runs tool calls, injects APP NOTICES</text>
+  <rect x="400" y="205" width="400" height="62" rx="7" class="code"/>
+  <text x="412" y="229" class="t">Sweep state (code-owned)</text>
+  <text x="412" y="251" class="d">shelves, user facts, coverage gaps: the only source of progress</text>
+  <rect x="400" y="290" width="400" height="62" rx="7" class="code"/>
+  <text x="412" y="314" class="t">Capture coach</text>
+  <text x="412" y="336" class="d">blur, glare, too dark, too far from the shelf → notice to the agent</text>
+  <rect x="400" y="375" width="400" height="62" rx="7" class="code"/>
+  <text x="412" y="399" class="t">Keyframe store</text>
+  <text x="412" y="421" class="d">a frame every 1.5 s with depth + pose, saved under data/sweeps/&lt;id&gt;/</text>
+  <rect x="400" y="460" width="400" height="62" rx="7" class="code"/>
+  <text x="412" y="484" class="t">Pipeline trigger</text>
+  <text x="412" y="506" class="d">on Finish; waits up to 90 s for the room scan, then runs</text>
+
+  <!-- External boxes -->
+  <rect x="900" y="120" width="300" height="62" rx="7" class="mdl"/>
+  <text x="912" y="144" class="t">Gemini Live</text>
+  <text x="912" y="166" class="d">voice conversation; acts only through tools</text>
+  <rect x="900" y="205" width="300" height="62" rx="7" class="mdl"/>
+  <text x="912" y="229" class="t">Gemini Flash (vision)</text>
+  <text x="912" y="251" class="d">reads spines + items, structured output</text>
+  <rect x="900" y="290" width="300" height="62" rx="7" class="api"/>
+  <text x="912" y="314" class="t">Open Library → Google Books</text>
+  <text x="912" y="336" class="d">catalogue match on title + author</text>
+  <rect x="900" y="375" width="300" height="62" rx="7" class="api"/>
+  <text x="912" y="399" class="t">SerpAPI · Google Shopping</text>
+  <text x="912" y="421" class="d">local offers with URL + retrieval date</text>
+  <rect x="900" y="460" width="300" height="62" rx="7" class="api"/>
+  <text x="912" y="484" class="t">Frankfurter (ECB rates)</text>
+  <text x="912" y="506" class="d">dated exchange rates for converted prices</text>
+
+  <!-- Phone internal -->
+  <line x1="170" y1="352" x2="170" y2="373" class="ln" marker-end="url(#a)"/>
+  <path d="M40,321 H28 V491 H38" class="ln" marker-end="url(#a)"/>
+
+  <!-- Phone <-> server -->
+  <line x1="302" y1="151" x2="398" y2="151" class="ln" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="350" y="143" class="l" text-anchor="middle">WebSocket</text>
+  <line x1="398" y1="236" x2="302" y2="236" class="ln" marker-end="url(#a)"/>
+  <text x="350" y="228" class="l" text-anchor="middle">updates</text>
+  <line x1="300" y1="406" x2="398" y2="406" class="ln" marker-end="url(#a)"/>
+  <text x="350" y="398" class="l" text-anchor="middle">keyframes</text>
+  <line x1="300" y1="491" x2="398" y2="491" class="ln" marker-end="url(#a)"/>
+  <text x="350" y="483" class="l" text-anchor="middle">room JSON</text>
+
+  <!-- Server internal -->
+  <line x1="600" y1="184" x2="600" y2="203" class="ln" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="608" y="198" class="l">tool calls</text>
+  <line x1="600" y1="375" x2="600" y2="354" class="ln" marker-end="url(#a)"/>
+  <text x="608" y="369" class="l">quality checks</text>
+  <path d="M800,321 H812 V166 H802" class="ln" marker-end="url(#a)"/>
+  <line x1="600" y1="437" x2="600" y2="458" class="ln" marker-end="url(#a)"/>
+
+  <!-- Server <-> hosted -->
+  <line x1="802" y1="151" x2="898" y2="151" class="ln" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="850" y="143" class="l" text-anchor="middle">Live API</text>
+
+  <!-- Links to the pipeline -->
+  <line x1="600" y1="522" x2="600" y2="598" class="ln" marker-end="url(#a)"/>
+  <text x="608" y="584" class="l">after the user says done</text>
+  <line x1="1050" y1="562" x2="1050" y2="598" class="ln" marker-start="url(#a)" marker-end="url(#a)"/>
+  <text x="1058" y="584" class="l">vision · catalogue · prices · FX</text>
+  <line x1="170" y1="598" x2="170" y2="562" class="ln" marker-end="url(#a)"/>
+  <text x="178" y="584" class="l">spoken read-back + report link</text>
+
+  <!-- Pipeline -->
+  <rect x="20" y="600" width="1200" height="180" rx="10" class="panel"/>
+  <text x="36" y="624" class="h">Background pipeline: separate, testable stages, each with its own JSON output</text>
+
+  <rect x="40" y="640" width="150" height="120" rx="7" class="mdl"/>
+  <text x="50" y="662" class="t">1 · Perceive</text>
+  <text x="50" y="682" class="d">Gemini Flash reads</text>
+  <text x="50" y="698" class="d">spines + items in one</text>
+  <text x="50" y="714" class="d">call, batched frames</text>
+  <text x="50" y="746" class="f">detections.json</text>
+
+  <rect x="208" y="640" width="150" height="120" rx="7" class="code"/>
+  <text x="218" y="662" class="t">2 · Fuse in 3D</text>
+  <text x="218" y="682" class="d">depth + pose → one</text>
+  <text x="218" y="698" class="d">record per physical</text>
+  <text x="218" y="714" class="d">book, shelf, position</text>
+  <text x="218" y="746" class="f">books.json</text>
+
+  <rect x="376" y="640" width="150" height="120" rx="7" class="code"/>
+  <text x="386" y="662" class="t">3 · Identify</text>
+  <text x="386" y="682" class="d">≥2 agreeing reads +</text>
+  <text x="386" y="698" class="d">catalogue title+author,</text>
+  <text x="386" y="714" class="d">else unidentified</text>
+  <text x="386" y="746" class="f">books.json</text>
+
+  <rect x="544" y="640" width="150" height="120" rx="7" class="code"/>
+  <text x="554" y="662" class="t">4 · Measure</text>
+  <text x="554" y="682" class="d">px × depth ÷ focal;</text>
+  <text x="554" y="698" class="d">inner-edge thickness;</text>
+  <text x="554" y="714" class="d">room from RoomPlan</text>
+  <text x="554" y="746" class="f">measure/*.json</text>
+
+  <rect x="712" y="640" width="150" height="120" rx="7" class="code"/>
+  <text x="722" y="662" class="t">5 · Price</text>
+  <text x="722" y="682" class="d">offer filters, robust</text>
+  <text x="722" y="698" class="d">median, FX, appraisal</text>
+  <text x="722" y="714" class="d">flags, item ranges</text>
+  <text x="722" y="746" class="f">price/*.json</text>
+
+  <rect x="880" y="640" width="150" height="120" rx="7" class="code"/>
+  <text x="890" y="662" class="t">6 · Packet</text>
+  <text x="890" y="682" class="d">schema + evidence</text>
+  <text x="890" y="698" class="d">rules, totals in code,</text>
+  <text x="890" y="714" class="d">review queue</text>
+  <text x="890" y="746" class="f">claim_packet.json</text>
+
+  <rect x="1048" y="640" width="150" height="120" rx="7" class="code"/>
+  <text x="1058" y="662" class="t">7 · Report</text>
+  <text x="1058" y="682" class="d">HTML with spine crops,</text>
+  <text x="1058" y="698" class="d">read-back text, cost</text>
+  <text x="1058" y="714" class="d">and latency</text>
+  <text x="1058" y="746" class="f">report.html</text>
+
+  <line x1="190" y1="700" x2="206" y2="700" class="ln" marker-end="url(#a)"/>
+  <line x1="358" y1="700" x2="374" y2="700" class="ln" marker-end="url(#a)"/>
+  <line x1="526" y1="700" x2="542" y2="700" class="ln" marker-end="url(#a)"/>
+  <line x1="694" y1="700" x2="710" y2="700" class="ln" marker-end="url(#a)"/>
+  <line x1="862" y1="700" x2="878" y2="700" class="ln" marker-end="url(#a)"/>
+  <line x1="1030" y1="700" x2="1046" y2="700" class="ln" marker-end="url(#a)"/>
+
+  <text x="620" y="812" class="l" text-anchor="middle" font-size="12.5">No language model writes a price, a measurement or a total. Every line keeps a frame_ref; every price keeps a URL and retrieval date.</text>
+  <text x="620" y="834" class="l" text-anchor="middle" font-size="12.5">Lines the system is unsure of go to the review queue with a reason, never filled with a guess.</text>
+</svg>

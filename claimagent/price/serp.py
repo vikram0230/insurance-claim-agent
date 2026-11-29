@@ -23,6 +23,7 @@ from typing import Optional
 
 import httpx
 
+from claimagent.cache import is_fresh
 from claimagent.eval.match import normalise_title
 
 ENDPOINT = "https://serpapi.com/search.json"
@@ -67,8 +68,9 @@ def currency_of(price_text: str, default: str) -> str:
 
 
 class Serp:
-    def __init__(self, cache_path: Path | None = None, api_key: str | None = None):
+    def __init__(self, cache_path: Path | None = None, api_key: str | None = None, max_age_days: float = 7):
         self.cache_path = cache_path
+        self.max_age_days = max_age_days
         self.cache: dict = json.loads(cache_path.read_text()) if cache_path and cache_path.exists() else {}
         self.api_key = api_key or os.getenv("SERPAPI_API_KEY", "")
         self.client = httpx.Client(timeout=30)
@@ -78,7 +80,7 @@ class Serp:
     def shopping(self, query: str, country: str, currency: str) -> list[Offer]:
         params = {"engine": "google_shopping", "q": query, "gl": GL.get(country.upper(), country.lower()), "hl": "en"}
         public_url = str(httpx.URL(ENDPOINT, params=params))          # never store the key
-        if public_url in self.cache:
+        if public_url in self.cache and is_fresh(self.cache[public_url].get("retrieved_at", ""), self.max_age_days):
             entry = self.cache[public_url]
         else:
             if not self.api_key or self.api_key == "replace-me":

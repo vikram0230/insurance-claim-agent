@@ -27,6 +27,7 @@ from typing import Optional
 
 import httpx
 
+from claimagent.cache import is_fresh
 from claimagent.eval.match import normalise_title
 
 USER_AGENT = "LibrarySweepClaimAgent/0.1 (insurance inventory prototype)"
@@ -107,8 +108,9 @@ class MatchResult:
 class Catalog:
     """Open Library + Google Books with an on-disk cache (also the evidence trail)."""
 
-    def __init__(self, cache_path: Path | None = None):
+    def __init__(self, cache_path: Path | None = None, max_age_days: float = 30):
         self.cache_path = cache_path
+        self.max_age_days = max_age_days
         self.cache: dict = json.loads(cache_path.read_text()) if cache_path and cache_path.exists() else {}
         self.client = httpx.Client(timeout=TIMEOUT_S, headers={"User-Agent": USER_AGENT}, follow_redirects=True)
         self.calls = 0
@@ -116,7 +118,7 @@ class Catalog:
 
     def _get(self, url: str, params: dict) -> tuple[dict, str, str]:
         full = str(httpx.URL(url, params=params))
-        if full in self.cache:
+        if full in self.cache and is_fresh(self.cache[full].get("retrieved_at", ""), self.max_age_days):
             c = self.cache[full]
             return c["body"], full, c["retrieved_at"]
         t0 = time.monotonic()

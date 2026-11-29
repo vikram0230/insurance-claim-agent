@@ -1,5 +1,9 @@
 # Architecture
 
+![System architecture](architecture.svg)
+
+Data flow in detail:
+
 ```mermaid
 flowchart LR
   subgraph Phone["iPhone app (Swift, iOS 17+, LiDAR)"]

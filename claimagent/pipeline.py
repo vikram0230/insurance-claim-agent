@@ -22,6 +22,7 @@ from claimagent.capture.store import KeyframeStore
 from claimagent.config import settings
 from claimagent.identify import pipeline as identify
 from claimagent.identify.items_stage import run_items
+from claimagent.identify.perceive_stage import run_perceive
 from claimagent.measure.__main__ import run as run_measure
 from claimagent.packet.build import build_packet
 from claimagent.price.__main__ import run as run_price
@@ -58,8 +59,17 @@ async def run_all(sweep_id: str, reuse: bool = False) -> dict:
     t_all = time.monotonic()
 
     t = time.monotonic()
-    books_info, items_info = await asyncio.gather(identify.run(sweep_id, reuse=reuse, sem=sem), run_items(store, sweep_id, sem))
-    stages["identify_books_and_items_s"] = round(time.monotonic() - t, 2)
+    # One combined vision pass (spines + items, VISION_BATCH frames per request), then the
+    # unchanged fuse/match steps on its saved outputs. --reuse skips the vision pass.
+    perceive = {"frames": [], "batch_size": 0, "requests": [], "failures": []}
+    if not reuse:
+        perceive = await run_perceive(store, sweep_id, sem)
+    stages["vision_s"] = round(time.monotonic() - t, 2)
+    t = time.monotonic()
+    books_info = await identify.run(sweep_id, reuse=True, sem=sem)
+    items_info = await run_items(store, sweep_id, sem, from_cache_only=True)
+    items_info["failures"] = perceive["failures"]
+    stages["fuse_and_match_s"] = round(time.monotonic() - t, 2)
     stages["identify_books_detail_s"] = books_info["timings_s"]
 
     t = time.monotonic()
@@ -67,7 +77,8 @@ async def run_all(sweep_id: str, reuse: bool = False) -> dict:
     stages["measure_s"] = round(time.monotonic() - t, 2)
 
     t = time.monotonic()
-    price = await asyncio.to_thread(run_price, sweep_id, settings.second_country, settings.second_currency)
+    price = await asyncio.to_thread(run_price, sweep_id, settings.second_country, settings.second_currency,
+                                    os.getenv("LOCALE_PROOF", "0") == "1")
     stages["price_s"] = round(time.monotonic() - t, 2)
 
     t = time.monotonic()
@@ -75,21 +86,13 @@ async def run_all(sweep_id: str, reuse: bool = False) -> dict:
     # A failed stage is incomplete, not zero: final phone sweep 20261129-035600 had all item
     # frames fail on spent quotas and the packet and read-back said "0 other items".
     from claimagent.packet.schema import ReviewEntry
-    failed_items = items_info["failures"]
-    if failed_items:
-        packet.items_incomplete = True
+    failed = perceive["failures"]
+    if failed:
+        packet.items_incomplete = packet.books_incomplete = True
         packet.review_queue.append(ReviewEntry(
-            ref_id="sweep", reason=f"Non-book item detection failed for {len(failed_items)} of "
-                                   f"{len(items_info['frames_read'])} frames (model quota or availability); the item list "
-                                   f"and item totals are INCOMPLETE. Re-run the pipeline to complete them."))
-    failed_books = [c for c in books_info["vision_calls"] if not c["model"]]
-    if failed_books:
-        packet.books_incomplete = True
-        packet.review_queue.append(ReviewEntry(
-            ref_id="sweep", reason=f"Spine reading failed for {len(failed_books)} of {len(books_info['vision_calls'])} "
-                                   f"frames; books on those frames may be missing. Re-run the pipeline to complete them."))
-    stages["packet_s"] = round(time.monotonic() - t, 3)
-    stages["total_s"] = round(time.monotonic() - t_all, 2)
+            ref_id="sweep", reason=f"Reading failed for {len(failed)} of {len(perceive['frames'])} frames (model quota or "
+                                   f"availability); books and items on those frames may be MISSING. Re-run the pipeline "
+                                   f"to complete them (only the failed frames are read again)."))
 
     sweep = json.loads((sd / "sweep.json").read_text())
     ready_at = datetime.now(timezone.utc)
@@ -97,8 +100,11 @@ async def run_all(sweep_id: str, reuse: bool = False) -> dict:
     packet.sweep.packet_ready_at = ready_at.isoformat(timespec="seconds")
     packet.sweep.packet_ready_s = round((ready_at - ended).total_seconds(), 1) if ended and not reuse else None
     packet.sweep.pipeline_s = stages["total_s"]
-    calls = books_info["vision_calls"] + items_info["vision_calls"]
-    run_info = {"sweep_id": sweep_id, "stages": stages, "packet_ready_s": packet.sweep.packet_ready_s,
+    calls = perceive["requests"] if not reuse else books_info["vision_calls"] + items_info["vision_calls"]
+    run_info = {"sweep_id": sweep_id, "stages": stages,
+                "vision": {"frames_read": len(perceive["frames"]), "requests": len(perceive["requests"]),
+                           "batch_size": perceive["batch_size"],
+                           "models": [r["model"] for r in perceive["requests"]]}, "packet_ready_s": packet.sweep.packet_ready_s,
                 "cost": cost_estimate(calls, price["run"]["serp_searches"]),
                 "books": books_info["books"], "identified": books_info["identified"], "items": items_info["items"],
                 "failures": items_info["failures"] + [c["attempts"][0] for c in books_info["vision_calls"]

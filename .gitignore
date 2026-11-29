@@ -20,3 +20,5 @@ xcuserdata/
 *.xcuserstate
 ios/build/
 DerivedData/
+# Shared lookup caches (local)
+data/cache/

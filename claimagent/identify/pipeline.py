@@ -28,6 +28,8 @@ from claimagent.config import settings
 from .detect import DetectionResult, detect_spines, load_detections, save_detections
 from .frames import select_frames
 from .fuse import PhysicalBook, fuse
+from claimagent.cache import cache_path
+
 from .match import Catalog, match_book
 
 
@@ -114,7 +116,7 @@ async def run(sweep_id: str, n_frames: int = 6, reuse: bool = False, sem: asynci
     timings["fuse_s"] = round(time.monotonic() - t2, 3)
 
     t3 = time.monotonic()
-    catalog = Catalog(out / "catalog_cache.json")
+    catalog = Catalog(cache_path("catalog"))   # shared across sweeps (30-day freshness)
     records = [book_record(b, match_book(b.consensus(), catalog)) for b in books]
     timings["match_s"] = round(time.monotonic() - t3, 2)
     (out / "books.json").write_text(json.dumps(records, indent=2, ensure_ascii=False))

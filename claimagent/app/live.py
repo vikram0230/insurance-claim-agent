@@ -190,12 +190,22 @@ class LiveBridge:
             # Sweep 20261129-002307: the agent passed user_said_done=true after the user asked
             # "Do you see the table?". The user's latest words must actually say they are done.
             if (not args.get("user_said_done") or not self._user_spoke_within(END_CONFIRM_WINDOW_S)
-                    or not said_done(self._last_user_text())):
+                    or not self._user_said_done_recently(END_CONFIRM_WINDOW_S)):
                 return {"ok": False, "ended": False,
                         "error": "Do not end the sweep yourself. Ask the user whether they are done and wait for "
                                  "their answer; call end_sweep(user_said_done=true) only after they say yes."}
             return s.end(force=bool(args.get("force", False)))
         return {"ok": False, "error": f"unknown tool {name}"}
+
+    def _user_said_done_recently(self, seconds: float) -> bool:
+        """Did the user say they are done in any turn within ``seconds``? Checking only the
+        latest turn refused "Okay, I'm done." because the user then asked "Do you see
+        everything now?" (sweep 20261129-043215), and the agent nagged four more times."""
+        if said_done(self._pending["user"]):
+            return True
+        now = self.session.t()
+        return any(t["speaker"] == "user" and now - t["t_s"] <= seconds and said_done(t["text"])
+                   for t in self.session.transcript[-10:])
 
     def _last_user_text(self) -> str:
         if self._pending["user"].strip():

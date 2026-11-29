@@ -26,7 +26,7 @@ def _list(name: str, default: list[str]) -> list[str]:
     return items or default
 
 
-KEY_NAMES = ["GOOGLE_API_KEY"] + [f"GOOGLE_API_KEY{i}" for i in range(2, 6)]
+KEY_NAMES = ["GOOGLE_API_KEY"] + [f"GOOGLE_API_KEY{i}" for i in range(2, 11)]   # up to 10 keys
 
 
 def key_order() -> list[int]:

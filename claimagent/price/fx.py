@@ -7,10 +7,13 @@ Used only when a price has to come from another market; the line is then marked
 from __future__ import annotations
 
 import json
+from datetime import datetime, timezone
 from dataclasses import dataclass
 from pathlib import Path
 
 import httpx
+
+from claimagent.cache import is_fresh
 
 ENDPOINT = "https://api.frankfurter.dev/v1/latest"   # api.frankfurter.app now 301-redirects here
 
@@ -34,12 +37,13 @@ class FX:
         if base == quote:
             return Rate(base, quote, 1.0, "", "")
         key = f"{base}->{quote}"
-        if key not in self.cache:
+        if key not in self.cache or not is_fresh(self.cache[key].get("fetched_at", ""), 1):
             url = str(httpx.URL(ENDPOINT, params={"from": base, "to": quote}))
             r = httpx.get(url, timeout=15, follow_redirects=True)
             r.raise_for_status()
             body = r.json()
-            self.cache[key] = {"rate": body["rates"][quote], "date": body["date"], "url": url}
+            self.cache[key] = {"rate": body["rates"][quote], "date": body["date"], "url": url,
+                               "fetched_at": datetime.now(timezone.utc).isoformat(timespec="seconds")}
             if self.cache_path:
                 self.cache_path.parent.mkdir(parents=True, exist_ok=True)
                 self.cache_path.write_text(json.dumps(self.cache))
