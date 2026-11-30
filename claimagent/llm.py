@@ -1,9 +1,13 @@
 """Gemini clients with key and model fallback.
 
 ``with_fallback`` runs one call over the (key, model) grid in order:
-- 429 RESOURCE_EXHAUSTED: this key's quota is spent; mark it exhausted, try the next key.
-- 503 UNAVAILABLE / 504 / 404: this model is overloaded or not available; try the next model.
-- anything else: raise. A bad request should not be retried on every key.
+- 429 per minute: wait and retry once; 429 per day: this (key, model) is spent, try the next key.
+- 5xx (500, 502, 503, 504) or a timed-out call: the model itself is overloaded, so other keys
+  will not help. Go straight to the next model, and skip this one for MODEL_COOLDOWN_S on
+  later calls too. (Live log: one 503 model was retried on keys 1..9 for every frame.)
+- 404, or a 400/403 saying the model is not found or not supported: the model does not exist
+  for this API; it is skipped on every key for the rest of the process.
+- anything else (a genuine bad request): raise. It would fail the same way on every model.
 
 The order and the reasons for every skip are recorded in ``attempts`` so latency and
 fallback behaviour can be reported per stage.
@@ -13,6 +17,8 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import time
+import httpx
 from dataclasses import dataclass, field
 from typing import Any, Awaitable, Callable, TypeVar
 
@@ -26,6 +32,7 @@ T = TypeVar("T")
 
 _clients: dict[str, genai.Client] = {}
 _exhausted: set[tuple[str, str]] = set()   # (key, model) pairs whose daily quota is spent
+_missing: set[str] = set()                   # models the API says do not exist / are not supported
 
 
 API_VERSION = "v1beta"  # google-genai 3.x defaults to v1, where the Live models return 404
@@ -79,9 +86,37 @@ def _classify(exc: Exception) -> str:
     if code == 429:
         text = str(exc).lower()
         return "key_exhausted" if ("perday" in text or "per day" in text or "daily" in text) else "rate_limited"
-    if code in (503, 504, 404):
+    text = str(exc).lower()
+    if code == 404 or (code in (400, 403) and any(
+            p in text for p in ("is not found", "not supported", "model not found", "unknown model",
+                                "does not exist", "not available"))):
+        return "model_missing"
+    if isinstance(code, int) and 500 <= code < 600:
         return "model_unavailable"
     return "fatal"
+
+
+TIMEOUTS = (TimeoutError, asyncio.TimeoutError, httpx.TimeoutException)
+
+
+def is_missing(model: str) -> bool:
+    return model in _missing
+
+
+def mark_missing(model: str) -> None:
+    _missing.add(model)
+
+
+MODEL_COOLDOWN_S = 120.0
+_cooling: dict[str, float] = {}               # model -> monotonic time until which it is skipped
+
+
+def is_cooling(model: str) -> bool:
+    return _cooling.get(model, 0.0) > time.monotonic()
+
+
+def mark_cooling(model: str) -> None:
+    _cooling[model] = time.monotonic() + MODEL_COOLDOWN_S
 
 
 def is_exhausted(key: str, model: str) -> bool:
@@ -103,12 +138,21 @@ async def with_fallback(models: list[str], call: Callable[[genai.Client, str], A
     if not keys:
         raise NoModelAvailable([Attempt("(none)", "-", "no GOOGLE_API_KEY configured")])
     attempts: list[Attempt] = []
+    # If every model is cooling down, try them anyway rather than fail without a call.
+    honour_cooldown = any(not is_missing(m) and not is_cooling(m) for m in models)
     for model in models:
+        if is_missing(model):
+            attempts.append(Attempt("*", model, "skipped: model not available to this API"))
+            continue
+        if honour_cooldown and is_cooling(model):
+            attempts.append(Attempt("*", model, f"skipped: overloaded in the last {MODEL_COOLDOWN_S:.0f} s"))
+            continue
         for ki, key in enumerate(keys):
             label = _key_label(ki, key)
             if is_exhausted(key, model):
                 attempts.append(Attempt(label, model, "skipped: daily quota spent earlier"))
                 continue
+            next_model = False
             for retry in range(2):
                 try:
                     value = await call(client_for(key), model)
@@ -117,17 +161,35 @@ async def with_fallback(models: list[str], call: Callable[[genai.Client, str], A
                 except errors.APIError as exc:
                     kind = _classify(exc)
                     attempts.append(Attempt(label, model, f"{kind} ({getattr(exc, 'code', '?')})"))
-                    log.warning("Gemini %s/%s failed: %s", label, model, kind)
                     if kind == "fatal":
                         raise
                     if kind == "rate_limited" and retry == 0:
+                        log.warning("Gemini %s/%s rate limited; retrying in %.0f s", label, model, RATE_LIMIT_RETRY_S)
                         await asyncio.sleep(RATE_LIMIT_RETRY_S)
                         continue
                     if kind == "key_exhausted":
-                        mark_exhausted(key, model)
+                        mark_exhausted(key, model)            # next key, same model
+                    elif kind == "model_missing":
+                        mark_missing(model)
+                        next_model = True
+                    elif kind == "model_unavailable":
+                        mark_cooling(model)
+                        next_model = True
+                    log.warning("Gemini %s/%s failed: %s; %s", label, model, kind,
+                                "next model" if next_model else "next key")
                     break
+                except TIMEOUTS as exc:
+                    attempts.append(Attempt(label, model, f"model_unavailable (timeout: {type(exc).__name__})"))
+                    log.warning("Gemini %s/%s timed out; next model", label, model)
+                    mark_cooling(model)
+                    next_model = True
+                    break
+            if next_model:
+                break
     raise NoModelAvailable(attempts)
 
 
 def reset_exhausted() -> None:
     _exhausted.clear()
+    _missing.clear()
+    _cooling.clear()

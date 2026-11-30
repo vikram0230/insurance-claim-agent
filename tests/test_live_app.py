@@ -428,3 +428,64 @@ def test_done_said_recently_counts_even_if_a_question_followed():
     s.transcript += [{"t_s": s.t(), "speaker": "user", "text": "Okay, I'm done."},
                      {"t_s": s.t(), "speaker": "user", "text": "Do you see everything now?"}]
     assert b.run_tool("end_sweep", {"user_said_done": True, "force": True})["ended"]
+
+
+def test_server_error_and_timeout_fall_through_to_next_model():
+    import httpx
+    llm.reset_exhausted()
+    seen = []
+
+    async def call(client, model):
+        seen.append(model)
+        if model == "m1":
+            raise _err(500)
+        if model == "m2":
+            raise httpx.ReadTimeout("hung")
+        return model
+
+    res = asyncio.run(llm.with_fallback(["m1", "m2", "m3"], call, keys=["k1"]))
+    assert res.value == "m3" and seen == ["m1", "m2", "m3"]
+    assert [a.outcome.split(" ")[0] for a in res.attempts] == ["model_unavailable", "model_unavailable", "ok"]
+
+
+def test_missing_model_is_skipped_on_every_key_and_later_calls():
+    llm.reset_exhausted()
+    seen = []
+
+    async def call(client, model):
+        key = next(k for k, c in llm._clients.items() if c is client)
+        seen.append((key, model))
+        if model == "gone":
+            raise _err(404, "models/gone is not found for API version v1beta")
+        return model
+
+    assert asyncio.run(llm.with_fallback(["gone", "m2"], call, keys=["k1", "k2"])).value == "m2"
+    assert seen == [("k1", "gone"), ("k1", "m2")]          # not retried on k2
+    seen.clear()
+    asyncio.run(llm.with_fallback(["gone", "m2"], call, keys=["k1", "k2"]))
+    assert seen == [("k1", "m2")]                            # not called again at all
+    llm.reset_exhausted()
+
+
+def test_overloaded_model_goes_to_next_model_not_next_key_and_cools_down():
+    llm.reset_exhausted()
+    seen = []
+
+    async def call(client, model):
+        key = next(k for k, c in llm._clients.items() if c is client)
+        seen.append((key, model))
+        if model == "busy":
+            raise _err(503)
+        return model
+
+    keys = ["k1", "k2", "k3"]
+    assert asyncio.run(llm.with_fallback(["busy", "m2"], call, keys=keys)).value == "m2"
+    assert seen == [("k1", "busy"), ("k1", "m2")]           # not retried on k2, k3
+    seen.clear()
+    asyncio.run(llm.with_fallback(["busy", "m2"], call, keys=keys))
+    assert seen == [("k1", "m2")]                             # skipped while cooling down
+    seen.clear()
+    with pytest.raises(llm.NoModelAvailable):                 # all cooling: still tried, not skipped
+        asyncio.run(llm.with_fallback(["busy"], call, keys=keys))
+    assert seen == [("k1", "busy")]
+    llm.reset_exhausted()

@@ -30,7 +30,7 @@ from fastapi import WebSocket, WebSocketDisconnect
 from google.genai import errors, types
 
 from claimagent.config import google_api_keys, settings
-from claimagent.llm import _key_label, client_for, is_exhausted, mark_exhausted
+from claimagent.llm import _classify, _key_label, client_for, is_cooling, is_exhausted, is_missing, mark_cooling, mark_exhausted, mark_missing
 
 from .prompts import TOOL_SCHEDULING, live_config
 from .session import SweepSession
@@ -81,8 +81,11 @@ class LiveUnavailable(RuntimeError):
 async def open_live(stack: contextlib.AsyncExitStack, config: types.LiveConnectConfig):
     """Connect to the first (key, model) that accepts a Live session. Returns (session, key_label, model, attempts)."""
     attempts = []
+    honour_cooldown = any(not is_missing(m) and not is_cooling(m) for m in settings.live_models)
     for model in settings.live_models:                 # best model first, on every key
         for ki, key in enumerate(google_api_keys()):
+            if is_missing(model) or (honour_cooldown and is_cooling(model)):
+                break                                   # model-wide problem: other keys won't help
             if is_exhausted(key, model):
                 continue
             try:
@@ -93,6 +96,10 @@ async def open_live(stack: contextlib.AsyncExitStack, config: types.LiveConnectC
                 attempts.append(f"{_key_label(ki, key)}/{model}: {getattr(exc, 'code', '?')}")
                 if getattr(exc, "code", None) == 429:
                     mark_exhausted(key, model)          # this model on this key only
+                elif _classify(exc) == "model_missing":
+                    mark_missing(model)                 # does not exist: skip it on every key
+                elif _classify(exc) == "model_unavailable":
+                    mark_cooling(model)                 # overloaded: next model, not next key
             except Exception as exc:  # websocket handshake errors carry no APIError code
                 attempts.append(f"{_key_label(ki, key)}/{model}: {type(exc).__name__}: {str(exc)[:120]}")
     raise LiveUnavailable("; ".join(attempts) or "no GOOGLE_API_KEY configured")
@@ -344,6 +351,7 @@ class LiveBridge:
             except LiveUnavailable as exc:
                 await self.send({"type": "error", "message": f"Could not open a live session: {exc}"})
                 return
+            self.session.live_model = self.model
             await self.send({"type": "ready", "model": self.model, "key": key_label, "attempts": attempts})
             await self.push_state()
             await self.live.send_client_content(

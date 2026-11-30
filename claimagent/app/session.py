@@ -111,6 +111,7 @@ class SweepSession:
     last_frame_ref: str = ""
     media_stats: dict = field(default_factory=dict)
     tool_log: list[dict] = field(default_factory=list)
+    live_model: str = ""                     # which Gemini Live model ran the conversation
     packet_state: str = "not started"        # not started | building | ready | failed
     packet_summary: str = ""
     revision: int = 0
