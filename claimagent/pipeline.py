@@ -66,7 +66,7 @@ async def run_all(sweep_id: str, reuse: bool = False) -> dict:
         perceive = await run_perceive(store, sweep_id, sem)
     stages["vision_s"] = round(time.monotonic() - t, 2)
     t = time.monotonic()
-    books_info = await identify.run(sweep_id, reuse=True, sem=sem)
+    books_info = await identify.run(sweep_id, reuse=True, sem=sem, vision=False)
     items_info = await run_items(store, sweep_id, sem, from_cache_only=True)
     items_info["failures"] = perceive["failures"]
     stages["fuse_and_match_s"] = round(time.monotonic() - t, 2)
@@ -77,8 +77,9 @@ async def run_all(sweep_id: str, reuse: bool = False) -> dict:
     stages["measure_s"] = round(time.monotonic() - t, 2)
 
     t = time.monotonic()
+    # --reuse makes no paid calls: prices come from the cache only (a miss is left for review).
     price = await asyncio.to_thread(run_price, sweep_id, settings.second_country, settings.second_currency,
-                                    os.getenv("LOCALE_PROOF", "0") == "1")
+                                    os.getenv("LOCALE_PROOF", "0") == "1", reuse)
     stages["price_s"] = round(time.monotonic() - t, 2)
 
     t = time.monotonic()
@@ -93,6 +94,9 @@ async def run_all(sweep_id: str, reuse: bool = False) -> dict:
             ref_id="sweep", reason=f"Reading failed for {len(failed)} of {len(perceive['frames'])} frames (model quota or "
                                    f"availability); books and items on those frames may be MISSING. Re-run the pipeline "
                                    f"to complete them (only the failed frames are read again)."))
+
+    stages["packet_s"] = round(time.monotonic() - t, 3)
+    stages["total_s"] = round(time.monotonic() - t_all, 2)
 
     sweep = json.loads((sd / "sweep.json").read_text())
     ready_at = datetime.now(timezone.utc)
@@ -144,7 +148,8 @@ def summary_for_voice(packet) -> str:
 def main(argv: list[str] | None = None) -> None:
     ap = argparse.ArgumentParser(prog="python -m claimagent.pipeline")
     ap.add_argument("sweep_id")
-    ap.add_argument("--reuse", action="store_true", help="re-use saved detections (no vision calls)")
+    ap.add_argument("--reuse", action="store_true",
+                    help="re-use saved model outputs and cached prices: no vision calls, no price searches")
     a = ap.parse_args(argv)
     res = asyncio.run(run_all(a.sweep_id, a.reuse))
     print(json.dumps(res["run"], indent=2))

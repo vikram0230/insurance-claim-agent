@@ -133,7 +133,7 @@ uv run python -m claimagent.report   <sweep_id>             # report.html
 uv run python -m claimagent.eval data/sweeps/<sweep_id>/claim_packet.json ground_truth/ -v
 ```
 
-`--reuse` re-runs from saved model outputs at no API cost. Catalogue, price and FX lookups are cached in `data/cache/` (catalogue 30 days, prices 7 days, FX 1 day).
+`pipeline --reuse` re-runs from saved model outputs and cached prices: it makes no Gemini calls and no SerpAPI searches, and a price that isn't cached is left for review. Catalogue, price and FX lookups are cached in `data/cache/` (catalogue 30 days, prices 7 days, FX 1 day).
 
 ## What a sweep produces
 

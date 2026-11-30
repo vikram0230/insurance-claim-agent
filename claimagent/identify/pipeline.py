@@ -18,7 +18,6 @@ import argparse
 import asyncio
 import json
 import time
-from pathlib import Path
 
 import numpy as np
 
@@ -69,7 +68,10 @@ def book_record(b: PhysicalBook, m) -> dict:
     }
 
 
-async def run(sweep_id: str, n_frames: int = 6, reuse: bool = False, sem: asyncio.Semaphore | None = None) -> dict:
+async def run(sweep_id: str, n_frames: int = 6, reuse: bool = False, sem: asyncio.Semaphore | None = None,
+              vision: bool = True) -> dict:
+    """``vision=False``: never call the model; with no saved detections there is nothing to fuse.
+    (``reuse=True`` alone still read spines when detections.json was missing.)"""
     store = KeyframeStore(settings.sweeps_dir)
     sweep_dir = store.sweep_dir(sweep_id)
     out = sweep_dir / "identify"
@@ -83,6 +85,10 @@ async def run(sweep_id: str, n_frames: int = 6, reuse: bool = False, sem: asynci
         selected = [by_ref[d.frame_ref] for d in results]
         timings["select_s"] = 0.0
         timings["detect_s"] = 0.0
+    elif not vision:
+        results, selected = [], []
+        timings["select_s"] = timings["detect_s"] = 0.0
+        save_detections(out, results)
     else:
         _backfill_center_depth(store, sweep_id, recs)
         selected = select_frames(recs, limit=n_frames)

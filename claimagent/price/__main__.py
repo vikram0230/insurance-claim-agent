@@ -31,7 +31,8 @@ from .serp import Serp, SerpUnavailable
 LOCALE_PROOF_BOOKS = 10
 
 
-def run(sweep_id: str, second_country: str, second_currency: str, locale_proof: bool = True) -> dict:
+def run(sweep_id: str, second_country: str, second_currency: str, locale_proof: bool = True,
+        offline: bool = False) -> dict:
     sd = settings.sweeps_dir / sweep_id
     out = sd / "price"
     out.mkdir(parents=True, exist_ok=True)
@@ -40,7 +41,7 @@ def run(sweep_id: str, second_country: str, second_currency: str, locale_proof: 
     books = json.loads((sd / "identify" / "books.json").read_text())
     items_path = sd / "identify" / "items.json"
     items = json.loads(items_path.read_text()) if items_path.exists() else []
-    serp, fx = Serp(cache_path("serp")), FX(cache_path("fx"))   # shared across sweeps (7-day / 1-day freshness)
+    serp, fx = Serp(cache_path("serp"), offline=offline), FX(cache_path("fx"))   # shared across sweeps (7-day / 1-day freshness)
     t0 = time.monotonic()
 
     priced_books = []

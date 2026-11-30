@@ -14,7 +14,6 @@ so a packet plus its sweep folder can be opened anywhere.
 
 from __future__ import annotations
 
-import json
 import re
 import threading
 from pathlib import Path

@@ -12,7 +12,7 @@ import os
 
 from claimagent.capture.store import KeyframeStore
 
-from .detect import DetectionResult, load_detections, save_detections
+from .detect import load_detections, save_detections
 from .frames import select_combined
 from .items import save
 from .perceive import perceive_batch, to_stage_outputs

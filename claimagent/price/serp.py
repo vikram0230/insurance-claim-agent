@@ -17,7 +17,6 @@ import re
 import time
 from dataclasses import dataclass
 from datetime import datetime, timezone
-from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Optional
 
@@ -72,7 +71,9 @@ class SerpUnavailable(RuntimeError):
 
 
 class Serp:
-    def __init__(self, cache_path: Path | None = None, api_key: str | None = None, max_age_days: float = 7):
+    def __init__(self, cache_path: Path | None = None, api_key: str | None = None, max_age_days: float = 7,
+                 offline: bool = False):
+        self.offline = offline      # cache only: a miss raises SerpUnavailable instead of spending a search
         self.cache_path = cache_path
         self.max_age_days = max_age_days
         self.cache: dict = json.loads(cache_path.read_text()) if cache_path and cache_path.exists() else {}
@@ -87,6 +88,8 @@ class Serp:
         if public_url in self.cache and is_fresh(self.cache[public_url].get("retrieved_at", ""), self.max_age_days):
             entry = self.cache[public_url]
         else:
+            if self.offline:
+                raise SerpUnavailable(f"not in the price cache, and this run makes no searches (--reuse): {public_url}")
             if not self.api_key or self.api_key == "replace-me":
                 raise RuntimeError("SERPAPI_API_KEY is not set")
             t0 = time.monotonic()
