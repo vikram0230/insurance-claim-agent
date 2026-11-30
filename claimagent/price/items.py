@@ -4,7 +4,11 @@
 - Brand unknown -> ``range``: lower and upper quartile of matching new offers for the
   description, each end citing the offer it came from.
 - Art / portraits -> ``needs_appraisal`` unless the policyholder said it is a print.
-- No matching offer -> no amount; excluded from totals and sent to review.
+- Too few matching offers (< MIN_RANGE_OFFERS for a range, < MIN_PRICED_OFFERS for a branded
+  price) -> no amount; excluded from totals and sent to review. A "range" from one listing is
+  not a range: sweep 20261129-035600 priced a plain bookshelf at $5,043 from a single custom,
+  installed piece.
+- Custom / made-to-order / installed listings are rejected: they are not replacement cost.
 An offer must name the item's head noun (chair, lamp, heater...) and must not be a part or
 accessory for it.
 """
@@ -23,7 +27,11 @@ ACCESSORY = re.compile(r"\b(replacement|cover|slipcover|cushion|part|parts|filte
                        r"sleeve|bag|backpack|keyboard|mouse|dock|adapter|hub|screen protector|arm|riser|tray|"
                        r"case|skin|sticker|decal|mount|bracket|caster|casters|wheel|wheels|leg|legs|knob|manual|"
                        r"protector|refill|cartridge|pad|repair|kit|for (?:a|an|the)?\s?\w+)\b", re.IGNORECASE)
-HEAD_SYNONYMS = {"cart": {"cart", "drawers", "drawer", "storage"}, "unit": {"shelf", "shelving", "bookcase", "bookshelf", "rack"},
+CUSTOM = re.compile(r"\b(custom|customi[sz]ed|made[ -]to[ -]order|bespoke|install(?:ation|ed)?|on-site)\b", re.IGNORECASE)
+SHELVING = {"shelf", "shelves", "shelving", "bookcase", "bookcases", "bookshelf", "bookshelves", "rack"}
+MIN_RANGE_OFFERS = 3
+MIN_PRICED_OFFERS = 2
+HEAD_SYNONYMS = {"cart": {"cart", "drawers", "drawer", "storage"}, "unit": SHELVING,
                  "cabinet": {"wardrobe", "cabinet", "armoire", "closet"}, "mattress": {"bed", "mattress"},
                  "sign": {"sign"}, "container": {"jar", "container", "vase"}, "pitcher": {"pitcher", "filter"},
                  "box": {"box", "shrine"}, "light": {"lamp", "light"}}
@@ -54,7 +62,7 @@ class ItemPrice:
 # taking the description's last word failed ("desk with black metal legs" -> "legs",
 # "steam iron in retail box" -> "box").
 ITEM_NOUNS = ["office chair", "armchair", "humidifier", "heater", "iron", "pitcher", "wardrobe", "cabinet", "bookcase",
-              "shelving", "shelf", "cart", "desk", "table", "bed", "sofa", "chair", "lamp", "rug", "mat", "monitor",
+              "bookshelf", "bookshelves", "shelving", "shelves", "shelf", "cart", "desk", "table", "bed", "sofa", "chair", "lamp", "rug", "mat", "monitor",
               "laptop", "speaker", "headphones", "controller", "television", "tv", "clock", "figurine", "vase", "mirror",
               "sign", "calendar", "jar", "container", "shrine", "kettle", "fan", "printer"]
 
@@ -68,8 +76,8 @@ def head_nouns(description: str) -> set[str]:
     nouns = {head} | HEAD_SYNONYMS.get(head, set())
     if head == "office chair":
         nouns |= {"office chair", "desk chair", "task chair", "ergonomic chair"}
-    if head in ("shelving", "shelf"):
-        nouns |= HEAD_SYNONYMS["unit"]
+    if head in SHELVING:
+        nouns |= SHELVING
     return {n for n in nouns if n}
 
 
@@ -84,7 +92,7 @@ def query_for(item: dict) -> str:
 def _offer_ok(o: Offer, nouns: set[str], currency: str) -> bool:
     t = o.title.lower()
     return (not o.used and o.currency == currency and any(re.search(rf"\b{re.escape(n)}s?\b", t) for n in nouns)
-            and not ACCESSORY.search(o.title))
+            and not ACCESSORY.search(o.title) and not CUSTOM.search(o.title))
 
 
 def _cite(o: Offer) -> dict:
@@ -108,6 +116,11 @@ def price_item(item: dict, country: str, currency: str, serp: Serp, fx: FX, fact
         res.notes.append("no matching new offer found")
         return res
     branded = bool(item.get("brand_model"))
+    need = MIN_PRICED_OFFERS if branded else MIN_RANGE_OFFERS
+    if len(ok) < need:
+        res.notes.append(f"only {len(ok)} matching new offer(s); at least {need} needed for a "
+                         f"{'price' if branded else 'range'}, so it is left for review, not priced")
+        return res
     if branded:
         mid = ok[len(ok) // 2]
         res.status, res.low, res.high = "priced", mid.price, mid.price
@@ -123,6 +136,4 @@ def price_item(item: dict, country: str, currency: str, serp: Serp, fx: FX, fact
         res.low_offer, res.high_offer = _cite(lo), _cite(hi)
         if hi.price > WIDE_RANGE * lo.price:
             res.notes.append(f"wide range ({lo.price:.0f}-{hi.price:.0f}): brand/model needed for a tighter price")
-    if len(ok) < 3:
-        res.notes.append(f"only {len(ok)} matching offer(s)")
     return res

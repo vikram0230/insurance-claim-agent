@@ -26,7 +26,7 @@ from .appraisal import book_flags
 from .books import price_book
 from .fx import FX
 from .items import price_item
-from .serp import Serp
+from .serp import Serp, SerpUnavailable
 
 LOCALE_PROOF_BOOKS = 10
 
@@ -49,7 +49,13 @@ def run(sweep_id: str, second_country: str, second_currency: str, locale_proof: 
         if b["status"] == "identified":
             flags = book_flags(b["title"], b["shelf"], facts, None, settings.appraisal_threshold)
             if not flags["excluded"]:
-                p = price_book(b["title"], b["author"], country, currency, serp, fx)
+                try:
+                    p = price_book(b["title"], b["author"], country, currency, serp, fx)
+                except SerpUnavailable as exc:        # leave it unpriced and send it to review; never guess
+                    rec["price"] = {"replacement": {}, "used": {}, "notes": [f"price lookup failed: {exc}"]}
+                    rec["flags"] = flags
+                    priced_books.append(rec)
+                    continue
                 flags = book_flags(b["title"], b["shelf"], facts, p.replacement.amount, settings.appraisal_threshold)
                 rec["price"] = p.to_dict()
             rec["flags"] = flags
@@ -57,7 +63,13 @@ def run(sweep_id: str, second_country: str, second_currency: str, locale_proof: 
     t_books = time.monotonic() - t0
 
     t1 = time.monotonic()
-    priced_items = [{"id": it["id"], **price_item(it, country, currency, serp, fx, facts).to_dict()} for it in items]
+    def _item(it):
+        try:
+            return price_item(it, country, currency, serp, fx, facts)
+        except SerpUnavailable as exc:
+            from .items import ItemPrice
+            return ItemPrice("unpriced", notes=[f"price lookup failed: {exc}"])
+    priced_items = [{"id": it["id"], **_item(it).to_dict()} for it in items]
     t_items = time.monotonic() - t1
 
     t2 = time.monotonic()
@@ -66,7 +78,10 @@ def run(sweep_id: str, second_country: str, second_currency: str, locale_proof: 
     # off in the automatic pipeline unless LOCALE_PROOF=1), saving 1-3 searches per book.
     for b in [b for b in books if b["status"] == "identified"][:LOCALE_PROOF_BOOKS] if locale_proof else []:
         local = next(p for p in priced_books if p["id"] == b["id"])
-        second = price_book(b["title"], b["author"], second_country, second_currency, serp, fx)
+        try:
+            second = price_book(b["title"], b["author"], second_country, second_currency, serp, fx)
+        except SerpUnavailable:
+            continue                              # the proof is shown for the books that could be priced
         proof.append({"id": b["id"], "title": b["title"],
                       country: {"currency": currency, "replacement": (local["price"] or {}).get("replacement", {}).get("amount"),
                                 "used": (local["price"] or {}).get("used", {}).get("amount")},

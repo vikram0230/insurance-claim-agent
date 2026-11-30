@@ -67,6 +67,10 @@ def currency_of(price_text: str, default: str) -> str:
     return m.group(1) if m else default
 
 
+class SerpUnavailable(RuntimeError):
+    """A SerpAPI request failed (quota, auth, network). The message never contains the key."""
+
+
 class Serp:
     def __init__(self, cache_path: Path | None = None, api_key: str | None = None, max_age_days: float = 7):
         self.cache_path = cache_path
@@ -86,10 +90,15 @@ class Serp:
             if not self.api_key or self.api_key == "replace-me":
                 raise RuntimeError("SERPAPI_API_KEY is not set")
             t0 = time.monotonic()
-            r = self.client.get(ENDPOINT, params={**params, "api_key": self.api_key})
+            try:
+                r = self.client.get(ENDPOINT, params={**params, "api_key": self.api_key})
+            except httpx.HTTPError as exc:      # the exception text can include the request URL and key
+                raise SerpUnavailable(f"SerpAPI request failed ({type(exc).__name__}) for {public_url}") from None
             self.latency_s += time.monotonic() - t0
             self.calls += 1
-            r.raise_for_status()
+            if r.status_code != 200:
+                why = {429: "search quota spent or rate limited", 401: "invalid API key"}.get(r.status_code, "error")
+                raise SerpUnavailable(f"SerpAPI HTTP {r.status_code} ({why}) for {public_url}")
             body = r.json()
             body.pop("search_parameters", None)
             body.get("search_metadata", {}).pop("json_endpoint", None)

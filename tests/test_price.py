@@ -132,3 +132,38 @@ def test_marketplace_new_listings_do_not_set_replacement_cost():
               offer("Sapiens : A Brief History of Humankind", 23.15, "Adhyayan Books")]
     p = price_book(t, a, "US", "USD", FakeSerp({"US": offers}), FakeFX())
     assert p.replacement.amount == 22.57 or 21.99 <= p.replacement.amount <= 23.15
+
+
+def test_bookshelf_needs_several_offers_and_rejects_custom_installs():
+    # Sweep 20261129-035600: 40 offers, only "...Display Shelves Custom ... on-site installation" matched
+    # (the description's last word, "shelves"), and one listing became a $5,043 "range".
+    desc = "tall metal frame standing bookshelf with dark wood shelves"
+    assert {"bookshelf", "bookcase", "shelf"} <= head_nouns(desc)
+    custom = offer("Mushroom Tree Bookshelf with Tiered Wooden Display Shelves Custom / Yes, I need on-site installation", 5043.0, "Wrydeco")
+    one = price_item({"category": "shelving", "description": desc, "brand_model": ""}, "US", "USD",
+                     FakeSerp({"US": [custom, offer("5-Tier Industrial Bookshelf, Metal Frame", 89.99, "Walmart")]}), FakeFX(), [])
+    assert one.status == "unpriced" and one.low is None and "at least 3" in " ".join(one.notes)
+    shelves = [offer(f"Industrial Bookshelf 5-Tier model {i}", p, "Walmart") for i, p in enumerate((79.99, 99.99, 129.0, 149.0))]
+    rng = price_item({"category": "shelving", "description": desc, "brand_model": ""}, "US", "USD",
+                     FakeSerp({"US": shelves + [custom]}), FakeFX(), [])
+    assert rng.status == "range" and rng.offers_used == 4 and rng.high < 200
+
+
+def test_branded_item_needs_two_offers():
+    one = price_item({"category": "electronics", "description": "black bluetooth speaker", "brand_model": "JBL"}, "US", "USD",
+                     FakeSerp({"US": [offer("JBL Flip 6 Bluetooth Speaker", 99.95, "Target")]}), FakeFX(), [])
+    assert one.status == "unpriced" and one.low is None
+
+
+def test_serpapi_errors_never_show_the_key(monkeypatch):
+    import httpx
+    from claimagent.price.serp import Serp, SerpUnavailable
+
+    def handler(request):
+        return httpx.Response(429, json={"error": "out of searches"})
+
+    s = Serp(None, api_key="SECRET-KEY-123")
+    s.client = httpx.Client(transport=httpx.MockTransport(handler))
+    with pytest.raises(SerpUnavailable) as e:
+        s.shopping("Hooked Nir Eyal", "US", "USD")
+    assert "SECRET-KEY-123" not in str(e.value) and "429" in str(e.value)

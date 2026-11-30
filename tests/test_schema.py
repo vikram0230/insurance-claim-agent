@@ -80,3 +80,11 @@ def test_totals_are_computed_from_lines():
 
     packet = with_computed_totals(ClaimPacket(sweep=SWEEP, books=books, items=items, totals={"book_count": 999}))
     assert packet.totals.book_count == 4
+
+
+def test_converted_price_must_show_original_amount_and_rate():
+    with pytest.raises(ValidationError, match="converted"):
+        book(used_value={"amount": 22.31, "condition_assumed": "good", "converted": True, "fx_rate": 1.3122, **SRC})
+    ok = book(used_value={"amount": 22.31, "condition_assumed": "good", "converted": True, "original_amount": 17.0,
+                          "original_currency": "GBP", "fx_rate": 1.3122, "fx_date": "2026-11-27", **SRC})
+    assert ok.used_value.model_extra["original_amount"] == 17.0

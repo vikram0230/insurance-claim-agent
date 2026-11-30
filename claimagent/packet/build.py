@@ -45,7 +45,8 @@ def _apply_book_prices(sd: Path, books, review) -> None:
         if u.get("amount") is not None:
             b.used_value = UsedValue(amount=u["amount"], source=u["source"], url=u["url"], retrieved_at=u["retrieved_at"],
                                      condition_assumed=u["condition_assumed"], converted=u["converted"],
-                                     fx_rate=u.get("fx_rate"), fx_date=u.get("fx_date"))
+                                     original_amount=u.get("original_amount"), original_currency=u.get("original_currency"),
+                                     fx_rate=u.get("fx_rate"), fx_date=u.get("fx_date"), fx_source=u.get("fx_source"))
         missing = [k for k, v in (("replacement cost", r), ("used value", u)) if v.get("amount") is None]
         if missing:
             review.append(ReviewEntry(ref_id=b.id, reason=f"No sourced {' or '.join(missing)}: "

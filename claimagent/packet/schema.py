@@ -51,16 +51,21 @@ class BookPrice(_Model):
     source: str = ""
     url: str = ""
     retrieved_at: str = ""
+    converted: bool = False
 
     @model_validator(mode="after")
     def _sourced(self):
         if self.amount is not None and not (self.source and self.url and self.retrieved_at):
             raise ValueError("a price amount needs source, url and retrieved_at")
+        if self.amount is not None and self.converted:
+            extra = self.model_extra or {}
+            if not (extra.get("original_amount") is not None and extra.get("original_currency") and extra.get("fx_rate")):
+                raise ValueError("a converted price needs original_amount, original_currency and fx_rate")
         return self
 
 
 class ReplacementCost(BookPrice):
-    converted: bool = False
+    pass
 
 
 class UsedValue(BookPrice):
