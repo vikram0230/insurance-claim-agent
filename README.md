@@ -110,6 +110,17 @@ The packet builds automatically. The agent reads back a summary and the app show
 
 Open <http://127.0.0.1:8000> and press **Start sweep**. This exercises the live conversation and coaching only.
 
+**What works on a Mac without an iPhone:**
+
+| Works | Doesn't work (needs LiDAR depth or RoomPlan) |
+|---|---|
+| Voice conversation: greeting, country and currency, questions, corrections | **Books:** frames without depth are not selected for spine reading (`claimagent/identify/frames.py`), so the packet has 0 books |
+| Blur, glare and darkness coaching | **Spine sizes and shelf run:** pixels × depth ÷ focal length, so left blank |
+| Logging shelves; the agent won't end until you say you're done | **Room size and areas:** come only from RoomPlan, so left blank |
+| Server, tests, scoring, and re-running the pipeline on sweeps captured on an iPhone | **Item dimensions:** items may be found, but are marked "not measured (no depth)" |
+
+A browser sweep is for demoing the conversation. A real claim packet needs a capture from a LiDAR iPhone or iPad. Blank fields are deliberate: without depth, the system leaves a measurement empty rather than guess it.
+
 ### 3. Re-run any stage, or score a packet
 
 ```bash
