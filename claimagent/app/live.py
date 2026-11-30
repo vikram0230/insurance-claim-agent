@@ -275,6 +275,13 @@ class LiveBridge:
         while True:
             msg = json.loads(await self.ws.receive_text())
             kind = msg.get("type")
+            if kind in ("audio", "frame") and self.session.ended_at:
+                # Sweep 20261129-043215: after the end the mic stayed open, and the agent answered
+                # "Okay" and background noise ("hesari") minutes later. Once the sweep has ended
+                # the agent only speaks the closing line and the read-back, so it stops listening.
+                key = "audio_after_end" if kind == "audio" else "frames_after_end"
+                self.session.media_stats[key] = self.session.media_stats.get(key, 0) + 1
+                continue
             if kind == "audio":
                 data = base64.b64decode(msg.get("data", ""))
                 if 0 < len(data) <= MAX_AUDIO_BYTES and len(data) % 2 == 0:
@@ -293,6 +300,12 @@ class LiveBridge:
                     await self.live.send_client_content(
                         turns=types.Content(role="user", parts=[types.Part(text=text)]), turn_complete=True)
             elif kind == "end":
+                if self.session.ended_at:
+                    # Already ended by voice (end_sweep); the agent has said its closing line.
+                    # A second notice made it repeat "the packet is being built" (sweep 043215).
+                    await self.push_state()
+                    await self.send({"type": "sweep_ended", "duration_s": self.session.duration_s})
+                    continue
                 result = self.session.end(force=True)
                 await self.push_state()
                 await self.send({"type": "sweep_ended", "duration_s": self.session.duration_s})

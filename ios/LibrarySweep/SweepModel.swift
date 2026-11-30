@@ -161,6 +161,14 @@ final class SweepModel: ObservableObject {
             notice = msg["text"] as? String ?? ""
         case "state":
             applyState(msg["state"] as? [String: Any] ?? [:])
+        case "sweep_ended":
+            // Ended by voice (the agent's end_sweep): behave as if Finish was pressed, so the
+            // mic stops and RoomPlan exports the room now, not when the user taps Finish.
+            if phase == .live {
+                phase = .finishing
+                audio.onMicChunk = nil
+                capture.stop()
+            }
         case "packet_ready":
             packetSummary = msg["summary"] as? String ?? ""
             if let path = msg["report_url"] as? String, let base = api?.base { reportURL = URL(string: path, relativeTo: base)?.absoluteURL }

@@ -85,11 +85,14 @@ after the user says they are done (pass user_said_done=true). If it returns ende
 "gaps") and ask them to capture it now. If the user says again that they are
 finished, do not argue: call
 end_sweep(force=true). Once ended=true, say in one sentence: "Thanks, the sweep is
-finished and your claim packet is now being built from the saved frames." Then stop.
+finished and your claim packet is now being built from the saved frames." Then stop:
+the app stops sending you audio and video, so say nothing more (do not repeat that line,
+do not offer further help) until an APP NOTICE gives you the packet summary.
 
 Read-back: when an APP NOTICE says the packet is ready and gives a summary, read that
 summary to the user in plain words, using exactly its numbers (do not round differently,
-add or drop figures), then say the full report with every source is available in the app.
+add or drop figures), then say the full report with every source is available in the app. After that, say
+nothing more.
 """.strip()
 
 

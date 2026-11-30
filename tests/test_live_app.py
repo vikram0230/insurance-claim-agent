@@ -489,3 +489,38 @@ def test_overloaded_model_goes_to_next_model_not_next_key_and_cools_down():
         asyncio.run(llm.with_fallback(["busy"], call, keys=keys))
     assert seen == [("k1", "busy")]
     llm.reset_exhausted()
+
+
+def test_after_end_agent_stops_listening_and_finish_does_not_repeat_the_end_notice():
+    import base64, json as _json
+
+    class Live(_FakeLive):
+        def __init__(self):
+            super().__init__()
+            self.media = []
+
+        async def send_realtime_input(self, **kw):
+            self.media.append(next(iter(kw)))
+
+    class WS(_FakeWS):
+        def __init__(self, incoming):
+            super().__init__()
+            self.incoming = list(incoming)
+
+        async def receive_text(self):
+            if not self.incoming:
+                raise EOFError
+            return self.incoming.pop(0)
+
+    pcm = base64.b64encode(b"\x00\x01" * 160).decode()
+    jpg = base64.b64encode(b"\xff\xd8\xff" + b"0" * 10).decode()
+    msgs = [_json.dumps({"type": "audio", "data": pcm}), _json.dumps({"type": "frame", "data": jpg})]
+    s = SweepSession.new("US", "USD")
+    b = LiveBridge(ws=WS(msgs + [_json.dumps({"type": "end"})] + msgs + [_json.dumps({"type": "end"})]),
+                   session=s, on_change=lambda x: {})
+    b.live = Live()
+    with pytest.raises(EOFError):
+        asyncio.run(b._client_to_gemini())
+    assert b.live.media == ["audio", "video"]                     # only before the end
+    assert s.media_stats["audio_after_end"] == 1 and s.media_stats["frames_after_end"] == 1
+    assert sum("sweep has ended" in t for t in b.live.sent) == 1  # second Finish: no repeat notice
