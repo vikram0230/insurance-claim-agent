@@ -67,6 +67,18 @@ The diagram above shows the components. Here is the path through them, in order.
 - A [Google AI Studio](https://aistudio.google.com/apikey) key (Gemini) and a [SerpAPI](https://serpapi.com/) key.
 - For a real sweep: Xcode 16+ and an iPhone or iPad **with LiDAR** (Pro models), iOS 17+.
 
+**Do you need Xcode?** Only to build the iPhone app.
+
+| What the machine does | Needs |
+|---|---|
+| Server, pipeline, scoring, tests | Python 3.12 and `uv` only. No Xcode. |
+| Build and install the iPhone app | Xcode. The iOS SDK ships with it. |
+| iOS Simulator | Not needed. RoomPlan and LiDAR depth don't work in the Simulator, so use a real LiDAR iPhone. |
+
+- When Xcode first asks which platforms to download, you can skip the iOS Simulator runtime (several GB).
+- If a build for the phone fails with "iOS xx is not installed", download the iOS platform from Xcode → Settings → Components, or run `xcodebuild -downloadPlatform iOS`.
+- If the app is already installed on the phone, another Mac only needs to run the server: enter that Mac's IP in the app. Builds signed with a free Apple ID expire after 7 days and must then be reinstalled from a Mac with Xcode.
+
 ```bash
 git clone https://github.com/vikram0230/insurance-claim-agent.git
 cd insurance-claim-agent
